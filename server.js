@@ -4705,27 +4705,58 @@ app.get("/api/deployments/analytics/:id", requireAuth, (req, res) => {
 // NOTES API
 // =====================
 
+function verifyVaultToken(req) {
+  const token = req.headers["x-vault-token"] || req.query.vault_token;
+  if (!token) return false;
+  const email = req.user.email || req.user.uid;
+  if (!vaultTokens[token] || vaultTokens[token].email !== email || vaultTokens[token].expires < Date.now()) {
+    return false;
+  }
+  return true;
+}
+
 app.get("/api/notes", requireAuth, (req, res) => {
-  const notes = notesEngine.getNotes();
+  const notes = notesEngine.getNotes().filter(n => !n.isVaulted);
+  res.json({ success: true, notes });
+});
+
+app.get("/api/notes/vault", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const notes = notesEngine.getNotes().filter(n => n.isVaulted);
   res.json({ success: true, notes });
 });
 
 app.post("/api/notes", requireAuth, (req, res) => {
-  const { title, content, tags, isPinned, linkedFiles } = req.body;
-  const newNote = notesEngine.createNote(title, content, tags, isPinned, linkedFiles);
+  const { title, content, tags, isPinned, linkedFiles, isVaulted } = req.body;
+  if (isVaulted && !verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const newNote = notesEngine.createNote(title, content, tags, isPinned, linkedFiles, isVaulted);
   res.json({ success: true, note: newNote });
 });
 
 app.put("/api/notes/:id", requireAuth, (req, res) => {
-  const { title, content, tags, isPinned, linkedFiles } = req.body;
-  const updatedNote = notesEngine.updateNote(req.params.id, title, content, tags, isPinned, linkedFiles);
-  if (!updatedNote) return res.status(404).json({ success: false, error: "Note not found" });
+  const { title, content, tags, isPinned, linkedFiles, isVaulted } = req.body;
+  const allNotes = notesEngine.getNotes();
+  const existingNote = allNotes.find(n => n.id === req.params.id);
+  if (!existingNote) return res.status(404).json({ success: false, error: "Note not found" });
+  
+  if (existingNote.isVaulted || (isVaulted && !existingNote.isVaulted)) {
+    if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  }
+  
+  const updatedNote = notesEngine.updateNote(req.params.id, title, content, tags, isPinned, linkedFiles, isVaulted);
   res.json({ success: true, note: updatedNote });
 });
 
 app.delete("/api/notes/:id", requireAuth, (req, res) => {
+  const allNotes = notesEngine.getNotes();
+  const existingNote = allNotes.find(n => n.id === req.params.id);
+  if (!existingNote) return res.status(404).json({ success: false, error: "Note not found" });
+  
+  if (existingNote.isVaulted && !verifyVaultToken(req)) {
+    return res.status(401).json({ error: "Unauthorized vault access" });
+  }
+  
   const success = notesEngine.deleteNote(req.params.id);
-  if (!success) return res.status(404).json({ success: false, error: "Note not found" });
   res.json({ success: true });
 });
 

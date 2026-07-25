@@ -36,7 +36,7 @@ function saveNotes(notes) {
   fs.writeFileSync(notesPath, JSON.stringify(notes, null, 2));
 }
 
-function createNote(title, content, tags, isPinned, linkedFiles) {
+function createNote(title, content, tags, isPinned, linkedFiles, isVaulted) {
   const notes = getNotes();
   const newNote = {
     id: crypto.randomUUID(),
@@ -44,6 +44,7 @@ function createNote(title, content, tags, isPinned, linkedFiles) {
     content: content || "",
     tags: Array.isArray(tags) ? tags : [],
     isPinned: Boolean(isPinned),
+    isVaulted: Boolean(isVaulted),
     linkedFiles: Array.isArray(linkedFiles) ? linkedFiles : [],
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -53,7 +54,7 @@ function createNote(title, content, tags, isPinned, linkedFiles) {
   return newNote;
 }
 
-function updateNote(id, title, content, tags, isPinned, linkedFiles) {
+function updateNote(id, title, content, tags, isPinned, linkedFiles, isVaulted) {
   const notes = getNotes();
   const index = notes.findIndex(n => n.id === id);
   if (index === -1) return null;
@@ -62,6 +63,7 @@ function updateNote(id, title, content, tags, isPinned, linkedFiles) {
   if (content !== undefined) notes[index].content = content;
   if (tags !== undefined) notes[index].tags = Array.isArray(tags) ? tags : [];
   if (isPinned !== undefined) notes[index].isPinned = Boolean(isPinned);
+  if (isVaulted !== undefined) notes[index].isVaulted = Boolean(isVaulted);
   if (linkedFiles !== undefined) notes[index].linkedFiles = Array.isArray(linkedFiles) ? linkedFiles : [];
   
   notes[index].updatedAt = new Date().toISOString();
