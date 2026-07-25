@@ -170,6 +170,8 @@ async function scanGithubRepo(repoFullName, branch = "main", rootDir = "") {
         }
         startCmd = pkg.scripts?.start ? "npm start" : (framework === "node" ? `node ${pkg.main || "index.js"}` : "");
       }
+    } else if (fileNames.some(f => f.toLowerCase() === "dockerfile")) {
+      framework = "docker";
     } else if (fileNames.includes("requirements.txt") || fileNames.includes("manage.py")) {
       framework = "python";
       installCmd = "pip install -r requirements.txt";

@@ -152,13 +152,13 @@ async function checkPortAvailability(port) {
   });
 }
 
-async function executeCommand(command, cwd, projectId) {
+async function executeCommand(command, cwd, projectId, extraEnv = {}) {
   return new Promise((resolve, reject) => {
     appendLog(projectId, `Executing: ${command}`, "cmd");
     const child = spawn(command, { 
       cwd, 
       shell: true,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extraEnv }
     });
     
     child.stdout.on("data", (data) => {
@@ -195,6 +195,9 @@ function sanitizeRepoUrl(url) {
 }
 
 async function detectFramework(projectPath) {
+  if (fs.existsSync(path.join(projectPath, "Dockerfile"))) {
+    return "docker";
+  }
   const pkgPath = path.join(projectPath, "package.json");
   if (fs.existsSync(pkgPath)) {
     const pkg = require(pkgPath);
@@ -216,6 +219,20 @@ async function detectFramework(projectPath) {
 
 // Cloudflare integration replaces Nginx
 const cloudflareManager = require('./cloudflare_manager');
+
+function getDockerExposePort(workingDir) {
+  const dockerfilePath = path.join(workingDir, "Dockerfile");
+  if (fs.existsSync(dockerfilePath)) {
+    try {
+      const content = fs.readFileSync(dockerfilePath, "utf8");
+      const match = content.match(/^\s*EXPOSE\s+(\d+)/im);
+      if (match) {
+        return parseInt(match[1], 10);
+      }
+    } catch (e) {}
+  }
+  return 80; // default fallback
+}
 
 const activeDeployments = new Set();
 
@@ -412,9 +429,32 @@ async function deployProject(projectId) {
          await executeCommand(buildCmd, workingDir, projectId);
       }
     } else if (framework === "python") {
+      appendLog(projectId, `Setting up Python virtual environment...`, "info");
+      const venvDir = path.join(workingDir, "venv");
+      if (!fs.existsSync(venvDir)) {
+        try {
+          await executeCommand("python3 -m venv venv", workingDir, projectId);
+        } catch (e) {
+          await executeCommand("python -m venv venv", workingDir, projectId);
+        }
+      }
+      
       appendLog(projectId, `Installing Python dependencies...`, "info");
+      
+      const isWin = os.platform() === 'win32';
+      const venvBinDir = isWin ? path.join(workingDir, "venv", "Scripts") : path.join(workingDir, "venv", "bin");
+      const pathKey = isWin ? "Path" : "PATH";
+      const originalPath = process.env[pathKey] || process.env.PATH || "";
+      const pythonEnv = {
+        [pathKey]: `${venvBinDir}${path.delimiter}${originalPath}`,
+        VIRTUAL_ENV: path.join(workingDir, "venv")
+      };
+      
       const installCmd = project.installCmd || "pip install -r requirements.txt";
-      await executeCommand(installCmd, workingDir, projectId);
+      await executeCommand(installCmd, workingDir, projectId, pythonEnv);
+    } else if (framework === "docker") {
+      appendLog(projectId, `Building Docker image storage-project-${projectId}...`, "info");
+      await executeCommand(`docker build -t storage-project-${projectId} .`, workingDir, projectId);
     }
 
     // ATOMIC SWAP - Build Succeeded!
@@ -474,13 +514,26 @@ async function deployProject(projectId) {
 
     // 5. Start with PM2
     appendLog(projectId, `Starting application with PM2...`, "info");
-    
-    // Create .env file for the app
+     // Create .env file for the app
     const envVars = { NODE_ENV: "production", ...project.env, PORT: port };
+    if (framework === "python") {
+      const isWin = os.platform() === 'win32';
+      const liveVenvBinDir = isWin 
+        ? path.join(liveWorkingDir, "venv", "Scripts") 
+        : path.join(liveWorkingDir, "venv", "bin");
+      const pathKey = isWin ? "Path" : "PATH";
+      const originalPath = process.env[pathKey] || process.env.PATH || "";
+      envVars[pathKey] = `${liveVenvBinDir}${path.delimiter}${originalPath}`;
+      envVars.VIRTUAL_ENV = path.join(liveWorkingDir, "venv");
+    }
     const envString = Object.entries(envVars).map(([k,v]) => `${k}=${v}`).join("\n");
     fs.writeFileSync(path.join(liveWorkingDir, ".env"), envString);
 
     let startCmd = project.startCmd;
+    if (framework === "docker") {
+      await executeCommand(`docker rm -f storage-project-${projectId}`, liveWorkingDir, projectId).catch(()=>{});
+    }
+
     if (!startCmd) {
       if (framework === "react" || framework === "vue" || framework === "vite") {
         const outDir = fs.existsSync(path.join(liveWorkingDir, "build")) ? "build" : "dist";
@@ -530,6 +583,19 @@ net.Server.prototype.listen = function(...args) {
         }
       } else if (framework === "static") {
         startCmd = `npx -y serve . -p ${port}`;
+      } else if (framework === "python") {
+        if (fs.existsSync(path.join(liveWorkingDir, "manage.py"))) {
+          startCmd = `python manage.py runserver 0.0.0.0:${port}`;
+        } else if (fs.existsSync(path.join(liveWorkingDir, "app.py"))) {
+          startCmd = `python app.py`;
+        } else if (fs.existsSync(path.join(liveWorkingDir, "main.py"))) {
+          startCmd = `python main.py`;
+        } else {
+          startCmd = `python app.py`;
+        }
+      } else if (framework === "docker") {
+        const containerPort = getDockerExposePort(liveWorkingDir);
+        startCmd = `docker run --rm --name storage-project-${projectId} --env-file .env -p ${port}:${containerPort} storage-project-${projectId}`;
       } else {
         startCmd = "npm start";
       }
@@ -607,6 +673,7 @@ process.on('SIGTERM', () => proc.kill('SIGTERM'));
 
 async function stopProject(projectId) {
   await executeCommand(`pm2 stop ${projectId}`, os.tmpdir(), projectId).catch(()=> {});
+  await executeCommand(`docker rm -f storage-project-${projectId}`, os.tmpdir(), projectId).catch(()=> {});
   updateProject(projectId, { status: "stopped" });
 }
 
