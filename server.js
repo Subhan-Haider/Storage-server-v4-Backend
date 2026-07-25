@@ -28,6 +28,7 @@ const analyticsEngine = require("./analytics_engine");
 const githubIntegrations = require("./github_integrations");
 const cloudflareManager = require("./cloudflare_manager");
 const formsEngine = require("./forms_engine");
+const notesEngine = require("./notes_engine");
 const createLfsRouter = require("./lfs_server");
 
 const app = express();
@@ -4698,6 +4699,34 @@ app.post("/api/analytics/track", (req, res) => {
 app.get("/api/deployments/analytics/:id", requireAuth, (req, res) => {
   const stats = analyticsEngine.readStats(req.params.id) || null;
   res.json({ success: true, stats });
+});
+
+// =====================
+// NOTES API
+// =====================
+
+app.get("/api/notes", requireAuth, (req, res) => {
+  const notes = notesEngine.getNotes();
+  res.json({ success: true, notes });
+});
+
+app.post("/api/notes", requireAuth, (req, res) => {
+  const { title, content } = req.body;
+  const newNote = notesEngine.createNote(title, content);
+  res.json({ success: true, note: newNote });
+});
+
+app.put("/api/notes/:id", requireAuth, (req, res) => {
+  const { title, content } = req.body;
+  const updatedNote = notesEngine.updateNote(req.params.id, title, content);
+  if (!updatedNote) return res.status(404).json({ success: false, error: "Note not found" });
+  res.json({ success: true, note: updatedNote });
+});
+
+app.delete("/api/notes/:id", requireAuth, (req, res) => {
+  const success = notesEngine.deleteNote(req.params.id);
+  if (!success) return res.status(404).json({ success: false, error: "Note not found" });
+  res.json({ success: true });
 });
 
 // =====================
