@@ -316,11 +316,11 @@ async function deployProject(projectId) {
     if (!autoRootDir) {
       try {
         const items = fs.readdirSync(tempDir).filter(f => f !== '.git' && f !== '.github');
-        if (!items.includes("package.json") && !items.includes("index.html") && !items.includes("requirements.txt")) {
+        if (!items.includes("package.json") && !items.includes("index.html") && !items.includes("requirements.txt") && !items.includes("Dockerfile")) {
           const dirs = items.filter(f => fs.statSync(path.join(tempDir, f)).isDirectory());
           const files = items.filter(f => fs.statSync(path.join(tempDir, f)).isFile());
           
-          if (dirs.length === 1 && !["node_modules", "public", "dist", "build"].includes(dirs[0])) {
+          if (dirs.length === 1 && !["node_modules", "public", "dist", "build", "venv", ".venv"].includes(dirs[0])) {
             const harmlessFiles = ["readme.md", "license", "license.md", ".gitignore", "dockerfile"];
             if (files.every(f => harmlessFiles.includes(f.toLowerCase()))) {
               autoRootDir = dirs[0];
@@ -330,7 +330,17 @@ async function deployProject(projectId) {
           if (!autoRootDir) {
             for (const dir of dirs) {
               const dirPath = path.join(tempDir, dir);
-              if (fs.existsSync(path.join(dirPath, "package.json")) || fs.existsSync(path.join(dirPath, "index.html"))) {
+              if (project.framework === 'python' && (fs.existsSync(path.join(dirPath, "requirements.txt")) || fs.existsSync(path.join(dirPath, "manage.py")))) {
+                autoRootDir = dir;
+                break;
+              }
+            }
+          }
+          
+          if (!autoRootDir) {
+            for (const dir of dirs) {
+              const dirPath = path.join(tempDir, dir);
+              if (fs.existsSync(path.join(dirPath, "package.json")) || fs.existsSync(path.join(dirPath, "index.html")) || fs.existsSync(path.join(dirPath, "requirements.txt"))) {
                 autoRootDir = dir;
                 break;
               }
@@ -359,9 +369,11 @@ async function deployProject(projectId) {
     }
 
     // 2. Framework Detection
-    let framework = "static";
-    if (project.repository !== "raw") {
-      framework = await detectFramework(workingDir);
+    let framework = project.framework && project.framework !== "auto" ? project.framework : "static";
+    if (!project.framework || project.framework === "auto") {
+      if (project.repository !== "raw") {
+        framework = await detectFramework(workingDir);
+      }
     }
     updateProject(projectId, { framework });
     appendLog(projectId, `Detected framework: ${framework} in ${workingDir}`, "info");
