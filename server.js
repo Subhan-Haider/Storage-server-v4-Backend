@@ -4711,14 +4711,14 @@ app.get("/api/notes", requireAuth, (req, res) => {
 });
 
 app.post("/api/notes", requireAuth, (req, res) => {
-  const { title, content } = req.body;
-  const newNote = notesEngine.createNote(title, content);
+  const { title, content, tags, isPinned, linkedFiles } = req.body;
+  const newNote = notesEngine.createNote(title, content, tags, isPinned, linkedFiles);
   res.json({ success: true, note: newNote });
 });
 
 app.put("/api/notes/:id", requireAuth, (req, res) => {
-  const { title, content } = req.body;
-  const updatedNote = notesEngine.updateNote(req.params.id, title, content);
+  const { title, content, tags, isPinned, linkedFiles } = req.body;
+  const updatedNote = notesEngine.updateNote(req.params.id, title, content, tags, isPinned, linkedFiles);
   if (!updatedNote) return res.status(404).json({ success: false, error: "Note not found" });
   res.json({ success: true, note: updatedNote });
 });

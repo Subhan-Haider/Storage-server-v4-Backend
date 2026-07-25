@@ -36,12 +36,15 @@ function saveNotes(notes) {
   fs.writeFileSync(notesPath, JSON.stringify(notes, null, 2));
 }
 
-function createNote(title, content) {
+function createNote(title, content, tags, isPinned, linkedFiles) {
   const notes = getNotes();
   const newNote = {
     id: crypto.randomUUID(),
     title: title || "Untitled Note",
     content: content || "",
+    tags: Array.isArray(tags) ? tags : [],
+    isPinned: Boolean(isPinned),
+    linkedFiles: Array.isArray(linkedFiles) ? linkedFiles : [],
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
@@ -50,13 +53,17 @@ function createNote(title, content) {
   return newNote;
 }
 
-function updateNote(id, title, content) {
+function updateNote(id, title, content, tags, isPinned, linkedFiles) {
   const notes = getNotes();
   const index = notes.findIndex(n => n.id === id);
   if (index === -1) return null;
   
   if (title !== undefined) notes[index].title = title;
   if (content !== undefined) notes[index].content = content;
+  if (tags !== undefined) notes[index].tags = Array.isArray(tags) ? tags : [];
+  if (isPinned !== undefined) notes[index].isPinned = Boolean(isPinned);
+  if (linkedFiles !== undefined) notes[index].linkedFiles = Array.isArray(linkedFiles) ? linkedFiles : [];
+  
   notes[index].updatedAt = new Date().toISOString();
   
   saveNotes(notes);
