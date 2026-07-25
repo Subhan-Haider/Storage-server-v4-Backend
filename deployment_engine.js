@@ -195,6 +195,9 @@ function sanitizeRepoUrl(url) {
 }
 
 async function detectFramework(projectPath) {
+  if (fs.existsSync(path.join(projectPath, "docker-compose.yml")) || fs.existsSync(path.join(projectPath, "docker-compose.yaml"))) {
+    return "docker-compose";
+  }
   if (fs.existsSync(path.join(projectPath, "Dockerfile"))) {
     return "docker";
   }
@@ -455,6 +458,13 @@ async function deployProject(projectId) {
     } else if (framework === "docker") {
       appendLog(projectId, `Building Docker image storage-project-${projectId}...`, "info");
       await executeCommand(`docker build -t storage-project-${projectId} .`, workingDir, projectId);
+      appendLog(projectId, `Pruning unused Docker cache and layers...`, "info");
+      await executeCommand(`docker system prune -f`, workingDir, projectId).catch(()=>{});
+    } else if (framework === "docker-compose") {
+      appendLog(projectId, `Building Docker Compose services...`, "info");
+      await executeCommand(`docker compose build`, workingDir, projectId);
+      appendLog(projectId, `Pruning unused Docker cache and layers...`, "info");
+      await executeCommand(`docker system prune -f`, workingDir, projectId).catch(()=>{});
     }
 
     // ATOMIC SWAP - Build Succeeded!
@@ -514,7 +524,38 @@ async function deployProject(projectId) {
 
     // 5. Start with PM2
     appendLog(projectId, `Starting application with PM2...`, "info");
-     // Create .env file for the app
+    
+    // 5a. Database Container Provisioning
+    if (project.database === "postgres") {
+      const dbContainerName = `storage-db-${projectId}`;
+      const dbPassword = project.dbPassword || crypto.randomBytes(16).toString("hex");
+      const dbUser = "storage_user";
+      const dbName = "storage_db";
+      let dbPort = project.dbPort;
+      if (!dbPort) {
+        dbPort = await findFreePort(20001, 30000);
+        updateProject(projectId, { dbPort, dbPassword });
+        project.dbPort = dbPort;
+        project.dbPassword = dbPassword;
+      }
+      appendLog(projectId, `Provisioning PostgreSQL database container: ${dbContainerName} on port ${dbPort}...`, "info");
+      await executeCommand(`docker rm -f ${dbContainerName}`, liveWorkingDir, projectId).catch(()=>{});
+      const pgCmd = `docker run -d --name ${dbContainerName} --restart always -e POSTGRES_USER=${dbUser} -e POSTGRES_PASSWORD=${dbPassword} -e POSTGRES_DB=${dbName} -p ${dbPort}:5432 postgres:15`;
+      await executeCommand(pgCmd, liveWorkingDir, projectId);
+      
+      const hostIp = os.platform() === 'win32' ? "localhost" : "172.17.0.1";
+      project.env = {
+        ...project.env,
+        DATABASE_URL: `postgresql://${dbUser}:${dbPassword}@${hostIp}:${dbPort}/${dbName}`
+      };
+    } else if (project.database === "sqlite") {
+      project.env = {
+        ...project.env,
+        DATABASE_URL: `sqlite://${path.join(liveWorkingDir, "database.sqlite").replace(/\\/g, '/')}`
+      };
+    }
+
+    // Create .env file for the app
     const envVars = { NODE_ENV: "production", ...project.env, PORT: port };
     if (framework === "python") {
       const isWin = os.platform() === 'win32';
@@ -629,6 +670,35 @@ process.on('SIGTERM', () => proc.kill('SIGTERM'));
     
     await executeCommand(`pm2 start ecosystem.config.cjs`, liveWorkingDir, projectId);
     await executeCommand(`pm2 save`, liveWorkingDir, projectId);
+
+    // 5.5. Health Check Loop
+    if (framework !== "docker" && framework !== "docker-compose" && framework !== "static") {
+      appendLog(projectId, `Waiting for application to become healthy on port ${port}...`, "info");
+      let isHealthy = false;
+      const startTime = Date.now();
+      const maxWait = 45000; // 45 seconds
+      const http = require('http');
+      
+      while (Date.now() - startTime < maxWait) {
+        await new Promise((resolve) => {
+          const req = http.get(`http://localhost:${port}`, (res) => {
+            isHealthy = true;
+            resolve();
+          });
+          req.on('error', () => {
+            resolve();
+          });
+          req.end();
+        });
+        if (isHealthy) break;
+        await new Promise(r => setTimeout(r, 2000));
+      }
+      
+      if (!isHealthy) {
+        throw new Error(`Health check failed: Application did not bind to port ${port} within ${maxWait/1000} seconds. Check the logs. It may have crashed or is listening on a hardcoded port.`);
+      }
+      appendLog(projectId, `Application is healthy and responding!`, "success");
+    }
 
     // 6. Cloudflare Tunnel
     if (project.domains && project.domains.length > 0) {

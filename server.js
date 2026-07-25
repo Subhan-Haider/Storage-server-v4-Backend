@@ -4897,6 +4897,37 @@ app.get("/api/deployments/projects", requireAuth, (req, res) => {
   res.json(deploymentEngine.readProjects());
 });
 
+app.get("/api/deployments/metrics/:id", requireAuth, (req, res) => {
+  const project = deploymentEngine.getProject(req.params.id);
+  if (!project) return res.status(404).json({ error: "Project not found" });
+
+  if (project.framework === "docker" || project.framework === "docker-compose") {
+    // Docker stats (Wait for 1 output line)
+    exec(`docker stats --no-stream --format "{{.CPUPerc}}|{{.MemUsage}}" storage-project-${project.id}`, (err, stdout) => {
+      if (err || !stdout.trim()) return res.json({ cpu: "0%", ram: "0MB" });
+      const [cpu, mem] = stdout.trim().split("|");
+      res.json({ cpu, ram: mem ? mem.split(" / ")[0] : "0MB" });
+    });
+  } else {
+    // PM2 stats
+    exec(`pm2 jlist`, (err, stdout) => {
+      if (err) return res.json({ cpu: "0%", ram: "0MB" });
+      try {
+        const list = JSON.parse(stdout);
+        const proc = list.find(p => p.name === project.id);
+        if (proc && proc.monit) {
+          const cpu = proc.monit.cpu + "%";
+          const ram = (proc.monit.memory / 1024 / 1024).toFixed(1) + "MB";
+          return res.json({ cpu, ram });
+        }
+        res.json({ cpu: "0%", ram: "0MB" });
+      } catch(e) {
+        res.json({ cpu: "0%", ram: "0MB" });
+      }
+    });
+  }
+});
+
 app.get("/api/deployments/:id", requireAuth, (req, res) => {
   const project = deploymentEngine.getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "Project not found" });
