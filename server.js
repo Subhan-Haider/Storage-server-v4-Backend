@@ -4773,15 +4773,15 @@ app.get("/api/passwords", requireAuth, (req, res) => {
 
 app.post("/api/passwords", requireAuth, (req, res) => {
   if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
-  const { title, username, password, website, notes, totpSecret, type, category, customFields } = req.body;
-  const newEntry = passwordsEngine.createPassword(title, username, password, website, notes, totpSecret, type, category, customFields);
+  const { title, username, password, website, notes, totpSecret, type, category, customFields, favorite } = req.body;
+  const newEntry = passwordsEngine.createPassword(title, username, password, website, notes, totpSecret, type, category, customFields, favorite);
   res.json({ success: true, password: newEntry });
 });
 
 app.put("/api/passwords/:id", requireAuth, (req, res) => {
   if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
-  const { title, username, password, website, notes, totpSecret, type, category, customFields } = req.body;
-  const updatedEntry = passwordsEngine.updatePassword(req.params.id, title, username, password, website, notes, totpSecret, type, category, customFields);
+  const { title, username, password, website, notes, totpSecret, type, category, customFields, favorite } = req.body;
+  const updatedEntry = passwordsEngine.updatePassword(req.params.id, title, username, password, website, notes, totpSecret, type, category, customFields, favorite);
   if (!updatedEntry) return res.status(404).json({ success: false, error: "Password not found" });
   res.json({ success: true, password: updatedEntry });
 });

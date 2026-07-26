@@ -100,7 +100,7 @@ function savePasswords(passwords) {
   fs.writeFileSync(filePath, encryptData(passwords));
 }
 
-function createPassword(title, username, password, website, notes, totpSecret, type = 'password', category = 'Personal', customFields = {}) {
+function createPassword(title, username, password, website, notes, totpSecret, type = 'password', category = 'Personal', customFields = {}, favorite = false) {
   const passwords = getPasswords();
   const newEntry = {
     id: crypto.randomUUID(),
@@ -110,7 +110,7 @@ function createPassword(title, username, password, website, notes, totpSecret, t
     website: website || "",
     notes: notes || "",
     totpSecret: totpSecret || "",
-    type: type,
+    type: type, favorite: favorite || false,
     category: category,
     customFields: customFields,
     createdAt: new Date().toISOString(),
@@ -121,7 +121,7 @@ function createPassword(title, username, password, website, notes, totpSecret, t
   return newEntry;
 }
 
-function updatePassword(id, title, username, password, website, notes, totpSecret, type, category, customFields) {
+function updatePassword(id, title, username, password, website, notes, totpSecret, type, category, customFields, favorite) {
   const passwords = getPasswords();
   const index = passwords.findIndex(p => p.id === id);
   if (index === -1) return null;
@@ -135,6 +135,7 @@ function updatePassword(id, title, username, password, website, notes, totpSecre
   if (type !== undefined) passwords[index].type = type;
   if (category !== undefined) passwords[index].category = category;
   if (customFields !== undefined) passwords[index].customFields = customFields;
+    if (favorite !== undefined) passwords[index].favorite = favorite;
   
   passwords[index].updatedAt = new Date().toISOString();
   
