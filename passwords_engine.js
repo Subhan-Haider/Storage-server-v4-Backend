@@ -81,7 +81,7 @@ function savePasswords(passwords) {
   fs.writeFileSync(filePath, encryptData(passwords));
 }
 
-function createPassword(title, username, password, website, notes) {
+function createPassword(title, username, password, website, notes, totpSecret) {
   const passwords = getPasswords();
   const newEntry = {
     id: crypto.randomUUID(),
@@ -90,6 +90,7 @@ function createPassword(title, username, password, website, notes) {
     password: password || "",
     website: website || "",
     notes: notes || "",
+    totpSecret: totpSecret || "",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
@@ -98,7 +99,7 @@ function createPassword(title, username, password, website, notes) {
   return newEntry;
 }
 
-function updatePassword(id, title, username, password, website, notes) {
+function updatePassword(id, title, username, password, website, notes, totpSecret) {
   const passwords = getPasswords();
   const index = passwords.findIndex(p => p.id === id);
   if (index === -1) return null;
@@ -108,6 +109,7 @@ function updatePassword(id, title, username, password, website, notes) {
   if (password !== undefined) passwords[index].password = password;
   if (website !== undefined) passwords[index].website = website;
   if (notes !== undefined) passwords[index].notes = notes;
+  if (totpSecret !== undefined) passwords[index].totpSecret = totpSecret;
   
   passwords[index].updatedAt = new Date().toISOString();
   
