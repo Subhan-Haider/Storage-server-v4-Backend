@@ -29,6 +29,7 @@ const githubIntegrations = require("./github_integrations");
 const cloudflareManager = require("./cloudflare_manager");
 const formsEngine = require("./forms_engine");
 const notesEngine = require("./notes_engine");
+const passwordsEngine = require("./passwords_engine");
 const createLfsRouter = require("./lfs_server");
 
 const app = express();
@@ -4757,6 +4758,38 @@ app.delete("/api/notes/:id", requireAuth, (req, res) => {
   }
   
   const success = notesEngine.deleteNote(req.params.id);
+  res.json({ success: true });
+});
+
+// =====================
+// PASSWORDS API
+// =====================
+
+app.get("/api/passwords", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const passwords = passwordsEngine.getPasswords();
+  res.json({ success: true, passwords });
+});
+
+app.post("/api/passwords", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const { title, username, password, website, notes } = req.body;
+  const newEntry = passwordsEngine.createPassword(title, username, password, website, notes);
+  res.json({ success: true, password: newEntry });
+});
+
+app.put("/api/passwords/:id", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const { title, username, password, website, notes } = req.body;
+  const updatedEntry = passwordsEngine.updatePassword(req.params.id, title, username, password, website, notes);
+  if (!updatedEntry) return res.status(404).json({ success: false, error: "Password not found" });
+  res.json({ success: true, password: updatedEntry });
+});
+
+app.delete("/api/passwords/:id", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const success = passwordsEngine.deletePassword(req.params.id);
+  if (!success) return res.status(404).json({ success: false, error: "Password not found" });
   res.json({ success: true });
 });
 
