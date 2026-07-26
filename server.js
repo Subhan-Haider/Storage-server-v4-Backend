@@ -5908,6 +5908,22 @@ app.post("/api/vault/verify", requireAuth, (req, res) => {
   res.json({ token });
 });
 
+app.post("/api/vault/change-pin", requireAuth, (req, res) => {
+  const { currentPin, newPin } = req.body;
+  const db = readDb();
+  const email = req.user.email || req.user.uid;
+  const vault = db.vaults?.[email];
+  if (!vault) return res.status(400).json({ error: "Vault not set up" });
+  
+  const currentHash = crypto.createHash("sha256").update(currentPin).digest("hex");
+  if (vault.pinHash !== currentHash) return res.status(401).json({ error: "Incorrect Current PIN" });
+  
+  const newHash = crypto.createHash("sha256").update(newPin).digest("hex");
+  vault.pinHash = newHash;
+  writeDb(db);
+  res.json({ success: true });
+});
+
 app.post("/api/vault/disable", requireAuth, (req, res) => {
   const { pin } = req.body;
   const db = readDb();
