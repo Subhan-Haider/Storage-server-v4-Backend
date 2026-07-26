@@ -197,6 +197,15 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 // RATE LIMITER (Uploads & Admin actions)
+const vaultLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  validate: { xForwardedForHeader: false },
+  message: { error: "Too many authentication attempts, please try again later." }
+});
+app.use("/api/vault", vaultLimiter);
+app.use("/api/auth", vaultLimiter);
+
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 100,
