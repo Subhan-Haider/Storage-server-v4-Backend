@@ -4773,15 +4773,15 @@ app.get("/api/passwords", requireAuth, (req, res) => {
 
 app.post("/api/passwords", requireAuth, (req, res) => {
   if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
-  const { title, username, password, website, notes, totpSecret } = req.body;
-  const newEntry = passwordsEngine.createPassword(title, username, password, website, notes, totpSecret);
+  const { title, username, password, website, notes, totpSecret, type, category, customFields } = req.body;
+  const newEntry = passwordsEngine.createPassword(title, username, password, website, notes, totpSecret, type, category, customFields);
   res.json({ success: true, password: newEntry });
 });
 
 app.put("/api/passwords/:id", requireAuth, (req, res) => {
   if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
-  const { title, username, password, website, notes, totpSecret } = req.body;
-  const updatedEntry = passwordsEngine.updatePassword(req.params.id, title, username, password, website, notes, totpSecret);
+  const { title, username, password, website, notes, totpSecret, type, category, customFields } = req.body;
+  const updatedEntry = passwordsEngine.updatePassword(req.params.id, title, username, password, website, notes, totpSecret, type, category, customFields);
   if (!updatedEntry) return res.status(404).json({ success: false, error: "Password not found" });
   res.json({ success: true, password: updatedEntry });
 });
@@ -4798,6 +4798,32 @@ app.post("/api/passwords/bulk-delete", requireAuth, (req, res) => {
   const { ids } = req.body;
   if (!Array.isArray(ids)) return res.status(400).json({ error: "Invalid payload, expected array of ids" });
   const success = passwordsEngine.bulkDelete(ids);
+  res.json({ success });
+});
+
+app.post("/api/passwords/:id/restore", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const success = passwordsEngine.restorePassword(req.params.id);
+  res.json({ success });
+});
+
+app.post("/api/passwords/bulk-restore", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const { ids } = req.body;
+  const success = passwordsEngine.bulkRestore(ids);
+  res.json({ success });
+});
+
+app.delete("/api/passwords/:id/permanent", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const success = passwordsEngine.permanentDelete(req.params.id);
+  res.json({ success });
+});
+
+app.post("/api/passwords/bulk-permanent", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const { ids } = req.body;
+  const success = passwordsEngine.bulkPermanentDelete(ids);
   res.json({ success });
 });
 
