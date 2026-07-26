@@ -127,9 +127,22 @@ function deletePassword(id) {
   return true;
 }
 
+function bulkDelete(ids) {
+  let passwords = getPasswords();
+  const initialLength = passwords.length;
+  passwords = passwords.filter(p => !ids.includes(p.id));
+  
+  if (passwords.length !== initialLength) {
+    savePasswords(passwords);
+    return true;
+  }
+  return false;
+}
+
 module.exports = {
   getPasswords,
   createPassword,
   updatePassword,
-  deletePassword
+  deletePassword,
+  bulkDelete
 };

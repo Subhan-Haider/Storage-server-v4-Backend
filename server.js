@@ -4793,6 +4793,14 @@ app.delete("/api/passwords/:id", requireAuth, (req, res) => {
   res.json({ success: true });
 });
 
+app.post("/api/passwords/bulk-delete", requireAuth, (req, res) => {
+  if (!verifyVaultToken(req)) return res.status(401).json({ error: "Unauthorized vault access" });
+  const { ids } = req.body;
+  if (!Array.isArray(ids)) return res.status(400).json({ error: "Invalid payload, expected array of ids" });
+  const success = passwordsEngine.bulkDelete(ids);
+  res.json({ success });
+});
+
 // =====================
 // FORMS API
 // =====================
