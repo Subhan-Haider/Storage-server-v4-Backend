@@ -227,7 +227,7 @@ const DB_PATH = path.join(UPLOAD_PATH, "db.json");
 
 function readDb() {
   const defaultDb = {
-    files: {}, logs: [], shares: {}, users: {}, invites: {}, folders: {}, trash: {}, vaults: {}, webhookUrl: "", mfaCodes: {}, analytics: { totalUploads: 0, totalDownloads: 0, dailyStats: {} }, settings: { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhan.tech"], notificationEmails: ["support@subhan.tech"], notificationsEnabled: true, customBaseUrl: "" }
+    files: {}, logs: [], shares: {}, users: {}, security: {}, invites: {}, folders: {}, trash: {}, vaults: {}, webhookUrl: "", mfaCodes: {}, analytics: { totalUploads: 0, totalDownloads: 0, dailyStats: {} }, settings: { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhan.tech"], notificationEmails: ["support@subhan.tech"], notificationsEnabled: true, customBaseUrl: "" }
   };
   if (!fs.existsSync(DB_PATH)) {
     return defaultDb;
@@ -365,10 +365,10 @@ const requireAuth = async (req, res, next) => {
 
     // --- 2FA ENFORCEMENT ---
     // Check if the user has 2FA enabled in Firestore
-    const db = admin.firestore();
-    const securityDoc = await db.collection("security").doc(decoded.uid).get();
-    
-    if (securityDoc.exists && securityDoc.data().mfaEnabled) {
+    const dbData2 = readDb();
+    if (!dbData2.security) dbData2.security = {};
+    const userSec = dbData2.security[decoded.uid];
+    if (userSec && userSec.mfaEnabled) {
       // Accept MFA token from cookie (same-domain) OR x-mfa-token header (Vercel proxy fallback)
       const mfaToken = req.cookies.mfa_token || req.headers["x-mfa-token"];
       if (!mfaToken) {
@@ -1143,10 +1143,10 @@ app.post("/api/auth/2fa/verify-setup", requireAuth, async (req, res) => {
 app.post("/api/auth/2fa/disable", requireAuth, async (req, res) => {
   try {
     const { token } = req.body;
-    const db = admin.firestore();
-    const doc = await db.collection("security").doc(req.user.uid).get();
-    
-    if (!doc.exists || !doc.data().mfaEnabled) {
+    const dbData = readDb();
+      if (!dbData.security) dbData.security = {};
+      const userSec = dbData.security[req.user.uid];
+      if (!userSec || !userSec.mfaEnabled) {
       return res.status(400).json({ error: "2FA is not enabled" });
     }
 
@@ -1173,11 +1173,8 @@ app.post("/api/auth/2fa/disable", requireAuth, async (req, res) => {
     }
 
     if (verified) {
-      await db.collection("security").doc(req.user.uid).update({
-        mfaEnabled: false,
-        mfaSecret: null,
-        updatedAt: new Date().toISOString()
-      });
+      dbData.security[req.user.uid] = { mfaEnabled: false, mfaSecret: null, updatedAt: new Date().toISOString() };
+      writeDb(dbData);
       res.json({ success: true });
     } else {
       res.status(400).json({ error: "Invalid code" });
@@ -1198,10 +1195,10 @@ app.post("/api/auth/2fa/login", async (req, res) => {
     
     const decoded = await admin.auth().verifyIdToken(token);
     
-    const db = admin.firestore();
-    const doc = await db.collection("security").doc(decoded.uid).get();
-
-    if (!doc.exists || !doc.data().mfaEnabled) {
+    const dbData = readDb();
+      if (!dbData.security) dbData.security = {};
+      const userSec = dbData.security[decoded.uid];
+      if (!userSec || !userSec.mfaEnabled) {
       return res.status(400).json({ error: "2FA is not enabled for this user" });
     }
 
@@ -1258,13 +1255,13 @@ app.get("/api/auth/2fa/status", async (req, res) => {
     if (!token) return res.status(401).json({ error: "Missing token" });
     const decoded = await admin.auth().verifyIdToken(token);
     
-    const db = admin.firestore();
-    const doc = await db.collection("security").doc(decoded.uid).get();
-    
-    res.json({ 
-      mfaEnabled: doc.exists && doc.data().mfaEnabled,
-      mfaMethod: doc.exists ? (doc.data().mfaMethod || "app") : null
-    });
+    const dbData = readDb();
+      if (!dbData.security) dbData.security = {};
+      const userSec = dbData.security[decoded.uid];
+      res.json({ 
+        mfaEnabled: userSec ? userSec.mfaEnabled : false,
+        mfaMethod: userSec ? (userSec.mfaMethod || "app") : null
+      });
   } catch (err) {
     res.status(500).json({ error: "Failed to check MFA status" });
   }
@@ -4074,16 +4071,20 @@ app.post("/auth/login", async (req, res) => {
 
     // Update lastLogin in Firestore
     try {
-      const db = admin.firestore();
-      await db.collection("users").doc(uid).update({ lastLogin: new Date().toISOString() });
+      const dbData = readDb();
+        if (!dbData.users) dbData.users = {};
+        if (dbData.users[uid]) {
+          dbData.users[uid].lastLogin = new Date().toISOString();
+          writeDb(dbData);
+        }
     } catch (_) {}
 
     // Fetch profile
     let profile = {};
     try {
-      const db = admin.firestore();
-      const doc = await db.collection("users").doc(uid).get();
-      if (doc.exists) profile = doc.data();
+      const dbData = readDb();
+        if (!dbData.users) dbData.users = {};
+        if (dbData.users[uid]) profile = dbData.users[uid];
     } catch (_) {}
 
     res.json({ success: true, token: idToken, expiresIn, uid, profile });
@@ -4154,10 +4155,9 @@ app.post("/auth/verify-email", requireUserAuth, async (req, res) => {
 // GET /auth/me — Get the current user's profile
 app.get("/auth/me", requireUserAuth, async (req, res) => {
   try {
-    const db = admin.firestore();
-    const doc = await db.collection("users").doc(req.user.uid).get();
-    
-    let profileData = doc.exists ? doc.data() : { email: req.user.email, name: req.user.name || "" };
+    const dbData = readDb();
+      if (!dbData.users) dbData.users = {};
+      let profileData = dbData.users[req.user.uid] || { email: req.user.email, name: req.user.name || "" };
     
     const dbData = readDb();
     const userRecord = dbData.users[req.user.email];
@@ -4242,8 +4242,10 @@ app.delete("/api/users/:email", requireSuperAdmin, async (req, res) => {
   try {
     const userRecord = await admin.auth().getUserByEmail(targetEmail);
     await admin.auth().deleteUser(userRecord.uid);
-    const db = admin.firestore();
-    await db.collection("users").doc(userRecord.uid).delete();
+    const dbData = readDb();
+      if (!dbData.users) dbData.users = {};
+      delete dbData.users[userRecord.uid];
+      writeDb(dbData);
   } catch (err) {
     console.warn(`Could not delete ${targetEmail} from Firebase (might already be deleted):`, err.message);
   }
@@ -4329,8 +4331,11 @@ app.put("/auth/me", requireUserAuth, async (req, res) => {
     return res.status(400).json({ error: "No fields to update provided." });
   }
   try {
-    const db = admin.firestore();
-    await db.collection("users").doc(req.user.uid).update(updates);
+    const dbData = readDb();
+      if (!dbData.users) dbData.users = {};
+      if (!dbData.users[req.user.uid]) dbData.users[req.user.uid] = {};
+      Object.assign(dbData.users[req.user.uid], updates);
+      writeDb(dbData);
     if (name) {
       await admin.auth().updateUser(req.user.uid, { displayName: name });
     }
@@ -4343,8 +4348,12 @@ app.put("/auth/me", requireUserAuth, async (req, res) => {
 // DELETE /auth/me — Delete the current user's own account
 app.delete("/auth/me", requireUserAuth, async (req, res) => {
   try {
-    const db = admin.firestore();
-    await db.collection("users").doc(req.user.uid).delete();
+    const dbData = readDb();
+      if (!dbData.users) dbData.users = {};
+      delete dbData.users[req.user.uid];
+      if (!dbData.security) dbData.security = {};
+      delete dbData.security[req.user.uid];
+      writeDb(dbData);
     await admin.auth().deleteUser(req.user.uid);
     res.json({ success: true, message: "Account deleted." });
   } catch (err) {
@@ -4356,9 +4365,11 @@ app.delete("/auth/me", requireUserAuth, async (req, res) => {
 app.get("/admin/users", requireAuth, async (req, res) => {
   try {
     const limit = parseInt(req.query.limit) || 50;
-    const db = admin.firestore();
-    const snapshot = await db.collection("users").orderBy("createdAt", "desc").limit(limit).get();
-    const users = snapshot.docs.map(doc => doc.data());
+    const dbData = readDb();
+      if (!dbData.users) dbData.users = {};
+      const users = Object.values(dbData.users)
+        .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+        .slice(0, limit);
     res.json({ success: true, count: users.length, users });
   } catch (err) {
     res.status(500).json({ error: "Failed to list users." });
@@ -4368,10 +4379,11 @@ app.get("/admin/users", requireAuth, async (req, res) => {
 // GET /admin/users/:uid — Get a specific user
 app.get("/admin/users/:uid", requireAuth, async (req, res) => {
   try {
-    const db = admin.firestore();
-    const doc = await db.collection("users").doc(req.params.uid).get();
-    if (!doc.exists) return res.status(404).json({ error: "User not found." });
-    res.json({ success: true, profile: doc.data() });
+    const dbData = readDb();
+      if (!dbData.users) dbData.users = {};
+      const user = dbData.users[req.params.uid];
+      if (!user) return res.status(404).json({ error: "User not found." });
+      res.json({ success: true, profile: user });
   } catch (err) {
     res.status(500).json({ error: "Failed to get user." });
   }
@@ -4390,8 +4402,11 @@ app.put("/admin/users/:uid", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "No fields to update provided." });
   }
   try {
-    const db = admin.firestore();
-    await db.collection("users").doc(req.params.uid).update(updates);
+    const dbData = readDb();
+      if (!dbData.users) dbData.users = {};
+      if (!dbData.users[req.params.uid]) dbData.users[req.params.uid] = {};
+      Object.assign(dbData.users[req.params.uid], updates);
+      writeDb(dbData);
     if (name) await admin.auth().updateUser(req.params.uid, { displayName: name });
     res.json({ success: true, updated: updates });
   } catch (err) {
@@ -4402,8 +4417,12 @@ app.put("/admin/users/:uid", requireAuth, async (req, res) => {
 // DELETE /admin/users/:uid — Delete any user
 app.delete("/admin/users/:uid", requireAuth, async (req, res) => {
   try {
-    const db = admin.firestore();
-    await db.collection("users").doc(req.params.uid).delete();
+    const dbData = readDb();
+      if (!dbData.users) dbData.users = {};
+      delete dbData.users[req.params.uid];
+      if (!dbData.security) dbData.security = {};
+      delete dbData.security[req.params.uid];
+      writeDb(dbData);
     await admin.auth().deleteUser(req.params.uid);
     res.json({ success: true, message: "User deleted." });
   } catch (err) {
