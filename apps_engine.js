@@ -57,7 +57,7 @@ function ensureAppsFile() {
   const filePath = getAppsPath();
   if (!fs.existsSync(filePath)) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, encryptData({ apps: [], crashes: [], devices: [] }));
+    fs.writeFileSync(filePath, encryptData({ apps: [], crashes: [], devices: [], events: [] }));
   }
   return filePath;
 }
@@ -66,7 +66,11 @@ function getData() {
   const filePath = ensureAppsFile();
   try {
     const rawData = fs.readFileSync(filePath, 'utf8');
-    return decryptData(rawData);
+    const parsed = decryptData(rawData);
+    if (!parsed.events) parsed.events = [];
+    if (!parsed.devices) parsed.devices = [];
+    parsed.apps = parsed.apps.map(a => ({ ...a, config: a.config || {} }));
+    return parsed;
   } catch (err) {
     console.error("[AppsEngine] Error reading apps:", err);
     return { apps: [], crashes: [], devices: [] };
@@ -84,13 +88,14 @@ function getApps() {
   return getData().apps;
 }
 
-function createApp(name, subdomain, customId = null) {
+function createApp(name, subdomain, baseDomain, customId = null) {
   const data = getData();
   const apiKey = crypto.randomBytes(32).toString('hex');
   const newApp = {
     id: customId || crypto.randomUUID(),
     name,
     subdomain,
+    baseDomain: baseDomain || 'lootops.me',
     apiKey,
     createdAt: new Date().toISOString()
   };
@@ -112,6 +117,21 @@ function updateApp(appId, updates) {
   data.apps[appIndex] = { ...data.apps[appIndex], ...updates };
   saveData(data);
   return data.apps[appIndex];
+}
+
+function updateAppConfig(appId, config) {
+  const data = getData();
+  const appIndex = data.apps.findIndex(a => a.id === appId);
+  if (appIndex === -1) return null;
+  
+  data.apps[appIndex].config = config;
+  saveData(data);
+  return data.apps[appIndex].config;
+}
+
+function getAppConfig(apiKey) {
+  const app = getAppByApiKey(apiKey);
+  return app ? (app.config || {}) : null;
 }
 
 function deleteApp(appId) {
@@ -144,7 +164,38 @@ function addCrashReport(appId, errorLog, deviceInfo) {
   return report;
 }
 
+// --- Analytics ---
+
+function getAppEvents(appId) {
+  const data = getData();
+  return data.events.filter(e => e.appId === appId);
+}
+
+function logAppEvent(appId, eventName, deviceInfo) {
+  const data = getData();
+  const event = {
+    id: crypto.randomUUID(),
+    appId,
+    eventName,
+    deviceInfo,
+    timestamp: new Date().toISOString()
+  };
+  data.events.push(event);
+  
+  // Cleanup events older than 30 days
+  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).getTime();
+  data.events = data.events.filter(e => new Date(e.timestamp).getTime() > thirtyDaysAgo);
+  
+  saveData(data);
+  return event;
+}
+
 // --- Notifications (FCM) ---
+
+function getDevices(appId) {
+  const data = getData();
+  return data.devices.filter(d => d.appId === appId);
+}
 
 function registerDevice(appId, fcmToken, deviceName) {
   const data = getData();
@@ -164,12 +215,16 @@ function registerDevice(appId, fcmToken, deviceName) {
   saveData(data);
 }
 
-async function sendNotification(appId, title, body) {
+async function sendNotification(appId, title, body, targetToken = null) {
   const data = getData();
-  const tokens = data.devices.filter(d => d.appId === appId).map(d => d.fcmToken);
+  let tokens = data.devices.filter(d => d.appId === appId).map(d => d.fcmToken);
+  
+  if (targetToken) {
+    tokens = tokens.filter(t => t === targetToken);
+  }
   
   if (tokens.length === 0) {
-    return { success: false, message: "No devices registered" };
+    return { success: false, message: "No devices found to notify" };
   }
 
   if (!admin.apps.length) {
@@ -194,8 +249,13 @@ module.exports = {
   getAppByApiKey,
   updateApp,
   deleteApp,
+  updateAppConfig,
+  getAppConfig,
   getCrashes,
   addCrashReport,
+  getAppEvents,
+  logAppEvent,
+  getDevices,
   registerDevice,
   sendNotification
 };

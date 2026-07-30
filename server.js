@@ -4761,9 +4761,9 @@ app.get("/api/apps", (req, res) => {
 
 app.post("/api/apps", (req, res) => {
   try {
-    const { name, subdomain, customId } = req.body;
+    const { name, subdomain, baseDomain, customId } = req.body;
     if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
-    const newApp = appsEngine.createApp(name, subdomain, customId);
+    const newApp = appsEngine.createApp(name, subdomain, baseDomain, customId);
     res.json({ success: true, app: newApp });
   } catch (err) {
     res.status(500).json({ error: "Failed to create app" });
@@ -4773,8 +4773,8 @@ app.post("/api/apps", (req, res) => {
 app.put("/api/apps/:appId", requireAuth, (req, res) => {
   try {
     const { appId } = req.params;
-    const { name, subdomain } = req.body;
-    const updated = appsEngine.updateApp(appId, { name, subdomain });
+    const { name, subdomain, baseDomain } = req.body;
+    const updated = appsEngine.updateApp(appId, { name, subdomain, baseDomain });
     if (!updated) return res.status(404).json({ error: "App not found" });
     res.json({ success: true, app: updated });
   } catch (err) {
@@ -4789,6 +4789,84 @@ app.delete("/api/apps/:appId", requireAuth, (req, res) => {
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: "Failed to delete app" });
+  }
+});
+
+// --- Remote Config ---
+app.get("/api/apps/:appId/config", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    const appsList = appsEngine.getApps();
+    const app = appsList.find(a => a.id === appId);
+    if (!app) return res.status(404).json({ error: "App not found" });
+    res.json({ config: app.config || {} });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch config" });
+  }
+});
+
+app.put("/api/apps/:appId/config", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    const config = req.body;
+    const updated = appsEngine.updateAppConfig(appId, config);
+    if (!updated) return res.status(404).json({ error: "App not found" });
+    res.json({ success: true, config: updated });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to update config" });
+  }
+});
+
+// Public Config Endpoint (Android)
+app.get("/api/apps/config", (req, res) => {
+  try {
+    const apiKey = req.headers["x-api-key"] || req.query.apiKey;
+    if (!apiKey) return res.status(401).json({ error: "Missing API Key" });
+    
+    const config = appsEngine.getAppConfig(apiKey);
+    if (!config) return res.status(401).json({ error: "Invalid API Key" });
+    
+    res.json(config);
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch config" });
+  }
+});
+
+// --- Analytics ---
+app.get("/api/apps/:appId/analytics", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    const events = appsEngine.getAppEvents(appId);
+    res.json({ events });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch analytics" });
+  }
+});
+
+// Public Analytics Endpoint (Android)
+app.post("/api/apps/analytics/event", (req, res) => {
+  try {
+    const { apiKey, eventName, deviceInfo } = req.body;
+    if (!apiKey || !eventName) return res.status(400).json({ error: "Missing required fields" });
+    
+    const appData = appsEngine.getAppByApiKey(apiKey);
+    if (!appData) return res.status(401).json({ error: "Invalid API Key" });
+    
+    appsEngine.logAppEvent(appData.id, eventName, deviceInfo);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to log event" });
+  }
+});
+
+// --- Devices ---
+app.get("/api/apps/:appId/devices", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    const devices = appsEngine.getDevices(appId);
+    res.json({ devices });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch devices" });
   }
 });
 
@@ -4821,9 +4899,11 @@ app.get("/api/apps/:appId/crashes", (req, res) => {
 
 app.post("/api/apps/:appId/notify", async (req, res) => {
   const { appId } = req.params;
-  const { title, body } = req.body;
+  const { title, body, targetToken } = req.body;
+  if (!title || !body) return res.status(400).json({ error: "Title and body required" });
+
   try {
-    const result = await appsEngine.sendNotification(appId, title, body);
+    const result = await appsEngine.sendNotification(appId, title, body, targetToken);
     res.json(result);
   } catch (error) {
     res.status(500).json({ error: error.message });
