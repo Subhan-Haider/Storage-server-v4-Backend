@@ -104,6 +104,25 @@ function getAppByApiKey(apiKey) {
   return data.apps.find(a => a.apiKey === apiKey);
 }
 
+function updateApp(appId, updates) {
+  const data = getData();
+  const appIndex = data.apps.findIndex(a => a.id === appId);
+  if (appIndex === -1) return null;
+  
+  data.apps[appIndex] = { ...data.apps[appIndex], ...updates };
+  saveData(data);
+  return data.apps[appIndex];
+}
+
+function deleteApp(appId) {
+  const data = getData();
+  data.apps = data.apps.filter(a => a.id !== appId);
+  data.crashes = data.crashes.filter(c => c.appId !== appId);
+  data.devices = data.devices.filter(d => d.appId !== appId);
+  saveData(data);
+  return true;
+}
+
 // --- Crash Reports ---
 
 function getCrashes(appId) {
@@ -173,6 +192,8 @@ module.exports = {
   getApps,
   createApp,
   getAppByApiKey,
+  updateApp,
+  deleteApp,
   getCrashes,
   addCrashReport,
   registerDevice,

@@ -4747,23 +4747,48 @@ function verifyVaultToken(req) {
 // =====================
 // APPS & ROOMS API
 // =====================
+// -------------------------
+// APPS DASHBOARD ENDPOINTS
+// -------------------------
 app.get("/api/apps", (req, res) => {
   try {
-    const apps = appsEngine.getApps();
-    res.json({ apps });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
+    const appsList = appsEngine.getApps();
+    res.json({ apps: appsList });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch apps" });
   }
 });
 
 app.post("/api/apps", (req, res) => {
-  const { name, subdomain, customId } = req.body;
-  if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
   try {
+    const { name, subdomain, customId } = req.body;
+    if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
     const newApp = appsEngine.createApp(name, subdomain, customId);
-    res.json({ app: newApp });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.json({ success: true, app: newApp });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to create app" });
+  }
+});
+
+app.put("/api/apps/:appId", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    const { name, subdomain } = req.body;
+    const updated = appsEngine.updateApp(appId, { name, subdomain });
+    if (!updated) return res.status(404).json({ error: "App not found" });
+    res.json({ success: true, app: updated });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to update app" });
+  }
+});
+
+app.delete("/api/apps/:appId", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    appsEngine.deleteApp(appId);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to delete app" });
   }
 });
 
