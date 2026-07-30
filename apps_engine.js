@@ -1,0 +1,180 @@
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const admin = require('./firebase-admin');
+
+const isWindows = process.platform === 'win32';
+
+function getUploadPath() {
+  return process.env.UPLOAD_PATH || (isWindows ? path.join(__dirname, "../uploads") : "/var/www/storage/uploads");
+}
+
+function getAppsPath() {
+  return path.join(getUploadPath(), "apps.enc");
+}
+
+function getEncryptionKey() {
+  const secret = process.env.JWT_SECRET || "default_unsafe_secret_key_change_me_in_production";
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
+const ALGORITHM = 'aes-256-gcm';
+
+function encryptData(data) {
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv(ALGORITHM, getEncryptionKey(), iv);
+  
+  let encrypted = cipher.update(JSON.stringify(data), 'utf8', 'hex');
+  encrypted += cipher.final('hex');
+  
+  const authTag = cipher.getAuthTag().toString('hex');
+  return `${iv.toString('hex')}:${authTag}:${encrypted}`;
+}
+
+function decryptData(encryptedStr) {
+  try {
+    const parts = encryptedStr.split(':');
+    if (parts.length !== 3) throw new Error("Invalid encryption format");
+    
+    const iv = Buffer.from(parts[0], 'hex');
+    const authTag = Buffer.from(parts[1], 'hex');
+    const encryptedText = parts[2];
+    
+    const decipher = crypto.createDecipheriv(ALGORITHM, getEncryptionKey(), iv);
+    decipher.setAuthTag(authTag);
+    
+    let decrypted = decipher.update(encryptedText, 'hex', 'utf8');
+    decrypted += decipher.final('utf8');
+    
+    return JSON.parse(decrypted);
+  } catch (err) {
+    console.error("[AppsEngine] Decryption failed:", err.message);
+    return { apps: [], crashes: [], devices: [] };
+  }
+}
+
+function ensureAppsFile() {
+  const filePath = getAppsPath();
+  if (!fs.existsSync(filePath)) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, encryptData({ apps: [], crashes: [], devices: [] }));
+  }
+  return filePath;
+}
+
+function getData() {
+  const filePath = ensureAppsFile();
+  try {
+    const rawData = fs.readFileSync(filePath, 'utf8');
+    return decryptData(rawData);
+  } catch (err) {
+    console.error("[AppsEngine] Error reading apps:", err);
+    return { apps: [], crashes: [], devices: [] };
+  }
+}
+
+function saveData(data) {
+  const filePath = ensureAppsFile();
+  fs.writeFileSync(filePath, encryptData(data));
+}
+
+// --- App Management ---
+
+function getApps() {
+  return getData().apps;
+}
+
+function createApp(name, subdomain) {
+  const data = getData();
+  const apiKey = crypto.randomBytes(32).toString('hex');
+  const newApp = {
+    id: crypto.randomUUID(),
+    name,
+    subdomain,
+    apiKey,
+    createdAt: new Date().toISOString()
+  };
+  data.apps.push(newApp);
+  saveData(data);
+  return newApp;
+}
+
+function getAppByApiKey(apiKey) {
+  const data = getData();
+  return data.apps.find(a => a.apiKey === apiKey);
+}
+
+// --- Crash Reports ---
+
+function getCrashes(appId) {
+  const data = getData();
+  return data.crashes.filter(c => c.appId === appId);
+}
+
+function addCrashReport(appId, errorLog, deviceInfo) {
+  const data = getData();
+  const report = {
+    id: crypto.randomUUID(),
+    appId,
+    errorLog,
+    deviceInfo,
+    timestamp: new Date().toISOString()
+  };
+  data.crashes.push(report);
+  saveData(data);
+  return report;
+}
+
+// --- Notifications (FCM) ---
+
+function registerDevice(appId, fcmToken, deviceName) {
+  const data = getData();
+  const existing = data.devices.find(d => d.fcmToken === fcmToken && d.appId === appId);
+  if (existing) {
+    existing.deviceName = deviceName;
+    existing.updatedAt = new Date().toISOString();
+  } else {
+    data.devices.push({
+      appId,
+      fcmToken,
+      deviceName,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+  }
+  saveData(data);
+}
+
+async function sendNotification(appId, title, body) {
+  const data = getData();
+  const tokens = data.devices.filter(d => d.appId === appId).map(d => d.fcmToken);
+  
+  if (tokens.length === 0) {
+    return { success: false, message: "No devices registered" };
+  }
+
+  if (!admin.apps.length) {
+    return { success: false, message: "Firebase Admin not initialized" };
+  }
+
+  try {
+    const response = await admin.messaging().sendMulticast({
+      tokens,
+      notification: { title, body }
+    });
+    return { success: true, response };
+  } catch (error) {
+    console.error("[AppsEngine] Notification failed:", error);
+    return { success: false, error: error.message };
+  }
+}
+
+module.exports = {
+  getApps,
+  createApp,
+  getAppByApiKey,
+  getCrashes,
+  addCrashReport,
+  registerDevice,
+  sendNotification
+};

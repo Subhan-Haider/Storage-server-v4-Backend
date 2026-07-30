@@ -30,6 +30,7 @@ const cloudflareManager = require("./cloudflare_manager");
 const formsEngine = require("./forms_engine");
 const notesEngine = require("./notes_engine");
 const passwordsEngine = require("./passwords_engine");
+const appsEngine = require("./apps_engine");
 const createLfsRouter = require("./lfs_server");
 
 const app = express();
@@ -4743,6 +4744,80 @@ function verifyVaultToken(req) {
   }
   return true;
 }
+
+
+// =====================
+// APPS & ROOMS API
+// =====================
+app.get("/api/apps", (req, res) => {
+  try {
+    const apps = appsEngine.getApps();
+    res.json({ apps });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/apps", (req, res) => {
+  const { name, subdomain } = req.body;
+  if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
+  try {
+    const newApp = appsEngine.createApp(name, subdomain);
+    res.json({ app: newApp });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/apps/:appId/crash", (req, res) => {
+  const { appId } = req.params;
+  const { errorLog, deviceInfo, apiKey } = req.body;
+  
+  const appData = appsEngine.getAppByApiKey(apiKey);
+  if (!appData || appData.id !== appId) {
+    return res.status(401).json({ error: "Invalid API Key or App ID" });
+  }
+  
+  try {
+    const report = appsEngine.addCrashReport(appId, errorLog, deviceInfo);
+    res.json({ success: true, report });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get("/api/apps/:appId/crashes", (req, res) => {
+  const { appId } = req.params;
+  try {
+    const crashes = appsEngine.getCrashes(appId);
+    res.json({ crashes });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/apps/:appId/notify", async (req, res) => {
+  const { appId } = req.params;
+  const { title, body } = req.body;
+  try {
+    const result = await appsEngine.sendNotification(appId, title, body);
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/apps/:appId/register-device", (req, res) => {
+  const { appId } = req.params;
+  const { fcmToken, deviceName } = req.body;
+  if (!fcmToken) return res.status(400).json({ error: "FCM token required" });
+  try {
+    appsEngine.registerDevice(appId, fcmToken, deviceName);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 app.get("/api/notes", requireAuth, (req, res) => {
   const notes = notesEngine.getNotes().filter(n => !n.isVaulted);
