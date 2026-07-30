@@ -69,7 +69,7 @@ function getData() {
     const parsed = decryptData(rawData);
     if (!parsed.events) parsed.events = [];
     if (!parsed.devices) parsed.devices = [];
-    parsed.apps = parsed.apps.map(a => ({ ...a, config: a.config || {} }));
+    parsed.apps = parsed.apps.map(a => ({ ...a, config: a.config || {}, pages: a.pages || [] }));
     return parsed;
   } catch (err) {
     console.error("[AppsEngine] Error reading apps:", err);
@@ -132,6 +132,22 @@ function updateAppConfig(appId, config) {
 function getAppConfig(apiKey) {
   const app = getAppByApiKey(apiKey);
   return app ? (app.config || {}) : null;
+}
+
+function updateAppPages(appId, pages) {
+  const data = getData();
+  const appIndex = data.apps.findIndex(a => a.id === appId);
+  if (appIndex === -1) return null;
+  
+  data.apps[appIndex].pages = pages;
+  saveData(data);
+  return data.apps[appIndex];
+}
+
+function getAppPages(appId) {
+  const data = getData();
+  const app = data.apps.find(a => a.id === appId);
+  return app ? (app.pages || []) : [];
 }
 
 function deleteApp(appId) {
@@ -251,6 +267,8 @@ module.exports = {
   deleteApp,
   updateAppConfig,
   getAppConfig,
+  updateAppPages,
+  getAppPages,
   getCrashes,
   addCrashReport,
   getAppEvents,

@@ -4759,7 +4759,7 @@ app.get("/api/apps", (req, res) => {
   }
 });
 
-app.post("/api/apps", (req, res) => {
+app.post("/api/apps", async (req, res) => {
   try {
     const { name, subdomain, baseDomain, customId } = req.body;
     if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
@@ -4770,7 +4770,7 @@ app.post("/api/apps", (req, res) => {
   }
 });
 
-app.put("/api/apps/:appId", requireAuth, (req, res) => {
+app.put("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
     const { name, subdomain, baseDomain } = req.body;
@@ -4782,7 +4782,7 @@ app.put("/api/apps/:appId", requireAuth, (req, res) => {
   }
 });
 
-app.delete("/api/apps/:appId", requireAuth, (req, res) => {
+app.delete("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
     appsEngine.deleteApp(appId);
@@ -4817,6 +4817,29 @@ app.put("/api/apps/:appId/config", requireAuth, (req, res) => {
   }
 });
 
+// App Hosted Pages API (Dashboard)
+app.get("/api/apps/:appId/pages", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    const pages = appsEngine.getAppPages(appId);
+    res.json({ success: true, pages });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch pages" });
+  }
+});
+
+app.put("/api/apps/:appId/pages", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    const { pages } = req.body;
+    const updated = appsEngine.updateAppPages(appId, pages);
+    if (!updated) return res.status(404).json({ error: "App not found" });
+    res.json({ success: true, pages: updated.pages });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to update pages" });
+  }
+});
+
 // Public Config Endpoint (Android)
 app.get("/api/apps/config", (req, res) => {
   try {
@@ -4846,16 +4869,31 @@ app.get("/api/apps/:appId/analytics", requireAuth, (req, res) => {
 // Public Analytics Endpoint (Android)
 app.post("/api/apps/analytics/event", (req, res) => {
   try {
-    const { apiKey, eventName, deviceInfo } = req.body;
-    if (!apiKey || !eventName) return res.status(400).json({ error: "Missing required fields" });
-    
-    const appData = appsEngine.getAppByApiKey(apiKey);
-    if (!appData) return res.status(401).json({ error: "Invalid API Key" });
-    
-    appsEngine.logAppEvent(appData.id, eventName, deviceInfo);
-    res.json({ success: true });
+    const { apiKey, eventName, eventData, deviceInfo } = req.body;
+    if (!apiKey || !eventName) return res.status(400).json({ error: "API Key and eventName required" });
+
+    const apps = appsEngine.getApps();
+    const app = apps.find(a => a.apiKey === apiKey);
+    if (!app) return res.status(403).json({ error: "Invalid API Key" });
+
+    const result = appsEngine.logAppEvent(app.id, eventName, eventData, deviceInfo);
+    res.json({ success: true, eventId: result.id });
   } catch (err) {
     res.status(500).json({ error: "Failed to log event" });
+  }
+});
+
+// Public App Hosted Pages Endpoint
+app.get("/api/hosted/:subdomain", (req, res) => {
+  try {
+    const { subdomain } = req.params;
+    const apps = appsEngine.getApps();
+    const app = apps.find(a => a.subdomain === subdomain);
+    if (!app) return res.status(404).json({ error: "App not found" });
+
+    res.json({ success: true, pages: app.pages || [] });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch hosted pages" });
   }
 });
 
@@ -6421,4 +6459,5 @@ try {
   console.warn("⚠️  WebSocket terminal disabled (node-pty or ws not installed):", e.message);
   console.warn("   To enable: npm install ws node-pty");
 }
+
 
