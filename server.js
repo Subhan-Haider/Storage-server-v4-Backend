@@ -4761,11 +4761,55 @@ app.get("/api/apps", (req, res) => {
 
 app.post("/api/apps", async (req, res) => {
   try {
-    const { name, subdomain, baseDomain, customId } = req.body;
+    const { name, subdomain, baseDomain, customId, forceTransfer } = req.body;
     if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
+    
+    const fullDomain = `${subdomain}.${baseDomain || 'lootops.me'}`;
+    const existingRoutes = cloudflareManager.getRoutes();
+    const routeExists = existingRoutes.some(r => r.hostname === fullDomain);
+    
+    if (routeExists && !forceTransfer) {
+      return res.status(409).json({ error: `Domain ${fullDomain} is already in use by another project.`, canTransfer: true });
+    }
+    
+    if (forceTransfer) {
+      // 1. Clean up from Apps
+      const apps = appsEngine.getApps();
+      for (const a of apps) {
+        if (`${a.subdomain}.${a.baseDomain || 'lootops.me'}` === fullDomain) {
+          appsEngine.updateApp(a.id, { subdomain: a.subdomain + "-" + Date.now().toString().slice(-4) });
+        }
+      }
+      
+      // 2. Clean up from Deployments
+      try {
+        const deploymentEngine = require("./deployment_engine");
+        const projects = deploymentEngine.readProjects();
+        for (const p of projects) {
+          if (p.domains && p.domains.includes(fullDomain)) {
+            const newDomains = p.domains.filter(d => d !== fullDomain);
+            deploymentEngine.updateProject(p.id, { domains: newDomains });
+          }
+        }
+      } catch (e) {
+        console.warn("Could not check deployment engine for domain conflict:", e.message);
+      }
+      
+      // 3. Remove Cloudflare Route
+      try {
+        await cloudflareManager.deleteRoute(fullDomain).catch(() => {});
+      } catch(e) {}
+    }
+    
     const newApp = appsEngine.createApp(name, subdomain, baseDomain, customId);
+    try {
+      await cloudflareManager.addRoute(fullDomain, 3000);
+    } catch (cfErr) {
+      console.warn("Could not add CF route for new app:", cfErr.message);
+    }
     res.json({ success: true, app: newApp });
   } catch (err) {
+    console.error(err);
     res.status(500).json({ error: "Failed to create app" });
   }
 });
@@ -4773,9 +4817,59 @@ app.post("/api/apps", async (req, res) => {
 app.put("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
-    const { name, subdomain, baseDomain } = req.body;
+    const { name, subdomain, baseDomain, forceTransfer } = req.body;
+    
+    const oldApp = appsEngine.getApps().find(a => a.id === appId);
+    if (!oldApp) return res.status(404).json({ error: "App not found" });
+    const oldDomain = `${oldApp.subdomain}.${oldApp.baseDomain || 'lootops.me'}`;
+    const newDomain = `${subdomain}.${baseDomain || 'lootops.me'}`;
+    
+    if (oldDomain !== newDomain) {
+      const existingRoutes = cloudflareManager.getRoutes();
+      const routeExists = existingRoutes.some(r => r.hostname === newDomain);
+      
+      if (routeExists && !forceTransfer) {
+        return res.status(409).json({ error: `Domain ${newDomain} is already in use by another project.`, canTransfer: true });
+      }
+      
+      if (forceTransfer) {
+        // Clean up Apps
+        const apps = appsEngine.getApps();
+        for (const a of apps) {
+          if (a.id !== appId && `${a.subdomain}.${a.baseDomain || 'lootops.me'}` === newDomain) {
+            appsEngine.updateApp(a.id, { subdomain: a.subdomain + "-" + Date.now().toString().slice(-4) });
+          }
+        }
+        
+        // Clean up Deployments
+        try {
+          const deploymentEngine = require("./deployment_engine");
+          const projects = deploymentEngine.readProjects();
+          for (const p of projects) {
+            if (p.domains && p.domains.includes(newDomain)) {
+              const newDomains = p.domains.filter(d => d !== newDomain);
+              deploymentEngine.updateProject(p.id, { domains: newDomains });
+            }
+          }
+        } catch (e) {}
+        
+        try {
+          await cloudflareManager.deleteRoute(newDomain).catch(() => {});
+        } catch(e) {}
+      }
+    }
+    
     const updated = appsEngine.updateApp(appId, { name, subdomain, baseDomain });
-    if (!updated) return res.status(404).json({ error: "App not found" });
+    
+    if (oldDomain !== newDomain) {
+      try {
+        await cloudflareManager.deleteRoute(oldDomain).catch(() => {});
+        await cloudflareManager.addRoute(newDomain, 3000);
+      } catch (cfErr) {
+        console.warn("Could not update CF route for app:", cfErr.message);
+      }
+    }
+    
     res.json({ success: true, app: updated });
   } catch (err) {
     res.status(500).json({ error: "Failed to update app" });
