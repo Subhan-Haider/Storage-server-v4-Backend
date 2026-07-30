@@ -4879,7 +4879,16 @@ app.put("/api/apps/:appId", requireAuth, async (req, res) => {
 app.delete("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
+    const appToDelete = appsEngine.getApps().find(a => a.id === appId);
     appsEngine.deleteApp(appId);
+    
+    if (appToDelete) {
+      try {
+        const fullDomain = `${appToDelete.subdomain}.${appToDelete.baseDomain || 'lootops.me'}`;
+        await cloudflareManager.deleteRoute(fullDomain).catch(() => {});
+      } catch(e) {}
+    }
+    
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: "Failed to delete app" });
