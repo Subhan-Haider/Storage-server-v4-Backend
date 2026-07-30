@@ -84,11 +84,11 @@ function getApps() {
   return getData().apps;
 }
 
-function createApp(name, subdomain) {
+function createApp(name, subdomain, customId = null) {
   const data = getData();
   const apiKey = crypto.randomBytes(32).toString('hex');
   const newApp = {
-    id: crypto.randomUUID(),
+    id: customId || crypto.randomUUID(),
     name,
     subdomain,
     apiKey,

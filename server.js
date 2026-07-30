@@ -4757,10 +4757,10 @@ app.get("/api/apps", (req, res) => {
 });
 
 app.post("/api/apps", (req, res) => {
-  const { name, subdomain } = req.body;
+  const { name, subdomain, customId } = req.body;
   if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
   try {
-    const newApp = appsEngine.createApp(name, subdomain);
+    const newApp = appsEngine.createApp(name, subdomain, customId);
     res.json({ app: newApp });
   } catch (error) {
     res.status(500).json({ error: error.message });
