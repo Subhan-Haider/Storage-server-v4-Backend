@@ -268,62 +268,67 @@ const visitLimiter = rateLimit({
 // =====================
 const DB_PATH = path.join(UPLOAD_PATH, "db.json");
 
+// =====================
+// IN-MEMORY DB CACHE (Fix #1)
+// readDb() was hitting disk on every request. Now it serves from RAM.
+// Cache is invalidated whenever writeDb() is called.
+// =====================
+let _dbCache = null;
+
+function _applyDbDefaults(data) {
+  if (!data.files) data.files = {};
+  if (!data.logs) data.logs = [];
+  if (!data.shares) data.shares = {};
+  if (!data.users) data.users = {};
+  if (!data.invites) data.invites = {};
+  if (!data.folders) data.folders = {};
+  if (!data.trash) data.trash = {};
+  if (!data.vaults) data.vaults = {};
+  if (!data.webhookUrl) data.webhookUrl = "";
+  if (!data.mfaCodes) data.mfaCodes = {};
+  if (!data.analytics) data.analytics = { totalUploads: 0, totalDownloads: 0, dailyStats: {} };
+  if (data.settings?.notificationsEnabled !== undefined) {
+    data.settings.emailNotificationsEnabled = data.settings.notificationsEnabled;
+    delete data.settings.notificationsEnabled;
+  }
+  if (!data.settings) data.settings = { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhan.tech"], notificationEmails: ["support@subhan.tech"], emailNotificationsEnabled: true, discordNotificationsEnabled: true, customBaseUrl: "" };
+  if (!data.settings.allowedEmails) data.settings.allowedEmails = ["setupg98@gmail.com", "support@subhan.tech"];
+  if (!data.settings.notificationEmails) data.settings.notificationEmails = ["support@subhan.tech"];
+  if (data.settings.emailNotificationsEnabled === undefined) data.settings.emailNotificationsEnabled = true;
+  if (data.settings.discordNotificationsEnabled === undefined) data.settings.discordNotificationsEnabled = true;
+  if (data.settings.customBaseUrl === undefined) data.settings.customBaseUrl = "";
+  if (!data.settings.notificationPreferences) data.settings.notificationPreferences = {
+    onUpload: true,
+    onDelete: true,
+    onLogin: true,
+    onDownload: false,
+    onShare: true,
+  };
+  // Auto-migrate legacy allowedEmails to the new users object as super_admins
+  if (data.settings.allowedEmails && Array.isArray(data.settings.allowedEmails)) {
+    data.settings.allowedEmails.forEach(email => {
+      if (!data.users[email]) {
+        data.users[email] = { email, role: "super_admin", createdAt: new Date().toISOString() };
+      }
+    });
+  }
+  return data;
+}
+
 function readDb() {
+  if (_dbCache) return _dbCache; // Serve from RAM — no disk I/O
   const defaultDb = {
     files: {}, logs: [], shares: {}, users: {}, security: {}, invites: {}, folders: {}, trash: {}, vaults: {}, webhookUrl: "", mfaCodes: {}, analytics: { totalUploads: 0, totalDownloads: 0, dailyStats: {} }, settings: { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhan.tech"], notificationEmails: ["support@subhan.tech"], notificationsEnabled: true, customBaseUrl: "" }
   };
   if (!fs.existsSync(DB_PATH)) {
-    return defaultDb;
+    _dbCache = defaultDb;
+    return _dbCache;
   }
   try {
     const data = JSON.parse(fs.readFileSync(DB_PATH, "utf8"));
-    if (!data.files) data.files = {};
-    if (!data.logs) data.logs = [];
-    if (!data.shares) data.shares = {};
-    if (!data.users) data.users = {};
-    if (!data.invites) data.invites = {};
-    if (!data.folders) data.folders = {};
-    if (!data.trash) data.trash = {};
-    if (!data.vaults) data.vaults = {};
-    if (!data.webhookUrl) data.webhookUrl = "";
-    if (!data.mfaCodes) data.mfaCodes = {};
-    if (!data.analytics) data.analytics = { totalUploads: 0, totalDownloads: 0, dailyStats: {} };
-    if (data.settings?.notificationsEnabled !== undefined) {
-      data.settings.emailNotificationsEnabled = data.settings.notificationsEnabled;
-      delete data.settings.notificationsEnabled;
-    }
-    
-    if (!data.settings) data.settings = { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhan.tech"], notificationEmails: ["support@subhan.tech"], emailNotificationsEnabled: true, discordNotificationsEnabled: true, customBaseUrl: "" };
-    if (!data.settings.allowedEmails) data.settings.allowedEmails = ["setupg98@gmail.com", "support@subhan.tech"];
-    if (!data.settings.notificationEmails) data.settings.notificationEmails = ["support@subhan.tech"];
-    if (data.settings.emailNotificationsEnabled === undefined) data.settings.emailNotificationsEnabled = true;
-    if (data.settings.discordNotificationsEnabled === undefined) data.settings.discordNotificationsEnabled = true;
-    if (data.settings.customBaseUrl === undefined) data.settings.customBaseUrl = "";
-    if (!data.settings.notificationPreferences) data.settings.notificationPreferences = {
-      onUpload: true,
-      onDelete: true,
-      onLogin: true,
-      onDownload: false,
-      onShare: true,
-    };
-
-    // Auto-migrate legacy allowedEmails to the new users object as super_admins
-    if (data.settings.allowedEmails && Array.isArray(data.settings.allowedEmails)) {
-      let migrated = false;
-      data.settings.allowedEmails.forEach(email => {
-        if (!data.users[email]) {
-          data.users[email] = {
-            email: email,
-            role: "super_admin",
-            createdAt: new Date().toISOString()
-          };
-          migrated = true;
-        }
-      });
-      // We don't delete allowedEmails yet, just in case they downgrade.
-    }
-
-    return data;
+    _applyDbDefaults(data);
+    _dbCache = data;
+    return _dbCache;
   } catch (e) {
     return defaultDb;
   }
@@ -335,11 +340,19 @@ try {
   dynamicOrigins = db.settings?.allowedOrigins || [];
 } catch(e) {}
 
-function writeDb(data) {
+// Fix #4: skipCacheRebuild flag — metadata-only writes (analytics, tags, notes)
+// don't need to rescan all files on disk.
+function writeDb(data, { skipCacheRebuild = false } = {}) {
+  _dbCache = data; // Keep cache in sync immediately
   fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2), "utf8");
-  if (typeof rebuildFileCache === "function") {
+  if (!skipCacheRebuild && typeof rebuildFileCache === "function") {
     rebuildFileCache().catch(err => console.error("Cache rebuild failed in writeDb:", err));
   }
+}
+
+// Convenience: write db without triggering a file cache rebuild
+function writeDbMeta(data) {
+  return writeDb(data, { skipCacheRebuild: true });
 }
 
 async function triggerWebhook(event, details) {
@@ -374,6 +387,30 @@ function logEvent(event, details) {
   triggerWebhook(event, details).catch(() => { });
 }
 
+// =====================
+// TOKEN VERIFICATION CACHE (Fix #3)
+// verifyIdToken() is called on every authenticated request.
+// This cache avoids redundant Firebase SDK calls for the same token.
+// TTL = 5 minutes. Max 500 entries to prevent unbounded memory growth.
+// =====================
+const _tokenCache = new Map(); // token -> { decoded, expiresAt }
+
+async function getCachedVerifiedToken(token) {
+  const now = Date.now();
+  const cached = _tokenCache.get(token);
+  if (cached && cached.expiresAt > now) return cached.decoded;
+
+  const decoded = await admin.auth().verifyIdToken(token);
+  _tokenCache.set(token, { decoded, expiresAt: now + 5 * 60 * 1000 });
+
+  // Evict oldest entry if cache is too large
+  if (_tokenCache.size > 500) {
+    _tokenCache.delete(_tokenCache.keys().next().value);
+  }
+
+  return decoded;
+}
+
 // AUTH MIDDLEWARE — Verifies Firebase ID tokens or API Keys
 const requireAuth = async (req, res, next) => {
 
@@ -394,8 +431,10 @@ const requireAuth = async (req, res, next) => {
   if (!token) return res.status(401).json({ error: "Missing Firebase token or API key" });
 
   try {
-    const decoded = await admin.auth().verifyIdToken(token);
-    const dbData = readDb();
+    // Fix #3: Cache token verification results for 5 minutes.
+    // verifyIdToken is called on EVERY request — caching avoids repeated Firebase SDK calls.
+    const decoded = await getCachedVerifiedToken(token);
+    const dbData = readDb(); // Fix #2: single readDb call, reused below
     const userRecord = dbData.users[decoded.email];
 
     if (!userRecord) {
@@ -407,10 +446,9 @@ const requireAuth = async (req, res, next) => {
     req.user = decoded;
 
     // --- 2FA ENFORCEMENT ---
-    // Check if the user has 2FA enabled in Firestore
-    const dbData2 = readDb();
-    if (!dbData2.security) dbData2.security = {};
-    const userSec = dbData2.security[decoded.uid];
+    // Fix #2: Reuse dbData from above instead of calling readDb() again
+    if (!dbData.security) dbData.security = {};
+    const userSec = dbData.security[decoded.uid];
     if (userSec && userSec.mfaEnabled) {
       // Accept MFA token from cookie (same-domain) OR x-mfa-token header (Vercel proxy fallback)
       const mfaToken = req.cookies.mfa_token || req.headers["x-mfa-token"];
@@ -966,7 +1004,7 @@ app.get(/^\/file-serve\/(.*)/, async (req, res) => {
   const fileSize = stat.size;
 
   // Record download analytics AFTER serving — fire-and-forget, non-blocking.
-  // Use a dedicated write that does NOT trigger a full cache rebuild.
+  // writeDbMeta keeps the in-memory cache in sync without triggering a file rescan.
   setImmediate(() => {
     try {
       const freshDb = readDb();
@@ -980,8 +1018,7 @@ app.get(/^\/file-serve\/(.*)/, async (req, res) => {
         ...freshDb.files[fileKey],
         downloads: ((freshDb.files[fileKey]?.downloads) || 0) + 1
       };
-      // Write db.json directly without triggering cache rebuild
-      fs.writeFileSync(DB_PATH, JSON.stringify(freshDb, null, 2), "utf8");
+      writeDbMeta(freshDb);
     } catch (analyticsErr) {
       console.error("Failed to record download analytics:", analyticsErr);
     }
