@@ -961,28 +961,32 @@ app.get(/^\/file-serve\/(.*)/, async (req, res) => {
     }
   }
 
-  // Record download analytics
-  try {
-    const size = fs.statSync(filePath).size;
-    const dateStr = new Date().toISOString().split("T")[0];
-    db.analytics.totalDownloads = (db.analytics.totalDownloads || 0) + size;
-    if (!db.analytics.dailyStats[dateStr]) {
-      db.analytics.dailyStats[dateStr] = { uploads: 0, downloads: 0 };
-    }
-    db.analytics.dailyStats[dateStr].downloads = (db.analytics.dailyStats[dateStr].downloads || 0) + size;
-  } catch (analyticsErr) {
-    console.error("Failed to record download analytics:", analyticsErr);
-  }
-
-  db.files[fileKey] = {
-    ...fileMeta,
-    downloads: (fileMeta.downloads || 0) + 1
-  };
-  writeDb(db);
-
   // Serve file with Range support (required for video/audio streaming)
   const stat = fs.statSync(filePath);
   const fileSize = stat.size;
+
+  // Record download analytics AFTER serving — fire-and-forget, non-blocking.
+  // Use a dedicated write that does NOT trigger a full cache rebuild.
+  setImmediate(() => {
+    try {
+      const freshDb = readDb();
+      const dateStr = new Date().toISOString().split("T")[0];
+      freshDb.analytics.totalDownloads = (freshDb.analytics.totalDownloads || 0) + fileSize;
+      if (!freshDb.analytics.dailyStats[dateStr]) {
+        freshDb.analytics.dailyStats[dateStr] = { uploads: 0, downloads: 0 };
+      }
+      freshDb.analytics.dailyStats[dateStr].downloads = (freshDb.analytics.dailyStats[dateStr].downloads || 0) + fileSize;
+      freshDb.files[fileKey] = {
+        ...freshDb.files[fileKey],
+        downloads: ((freshDb.files[fileKey]?.downloads) || 0) + 1
+      };
+      // Write db.json directly without triggering cache rebuild
+      fs.writeFileSync(DB_PATH, JSON.stringify(freshDb, null, 2), "utf8");
+    } catch (analyticsErr) {
+      console.error("Failed to record download analytics:", analyticsErr);
+    }
+  });
+
   const mimeType = (() => {
     const ext = path.extname(filePath).toLowerCase();
     const mimes = {
@@ -1001,6 +1005,15 @@ app.get(/^\/file-serve\/(.*)/, async (req, res) => {
   })();
 
   const rangeHeader = req.headers.range;
+
+  // Set caching headers — public files can be cached by the browser for 1 day.
+  // Private files must not be cached.
+  if (!isPrivate) {
+    res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=3600");
+  } else {
+    res.setHeader("Cache-Control", "private, no-cache");
+  }
+
   if (rangeHeader) {
     const parts = rangeHeader.replace(/bytes=/, "").split("-");
     const start = parseInt(parts[0], 10);
