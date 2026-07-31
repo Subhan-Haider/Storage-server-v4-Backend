@@ -593,29 +593,59 @@ let isCacheLoaded = false;
 
 const fsPromises = fs.promises;
 
-async function getAllFilesAsync(dirPath, db, arrayOfFiles = []) {
+async function getAllFilesAsync(dirPath, db, arrayOfFiles = [], _thumbSet = null) {
   const customBaseUrl = db.settings?.customBaseUrl || "";
   if (!fs.existsSync(dirPath)) return arrayOfFiles;
 
+  // On the first (top-level) call, pre-load ALL existing thumbnail filenames
+  // into a Set with a single readdir — avoids one fsPromises.access() per file.
+  if (_thumbSet === null) {
+    try {
+      const thumbNames = await fsPromises.readdir(THUMBNAIL_PATH);
+      _thumbSet = new Set(thumbNames);
+    } catch (e) {
+      _thumbSet = new Set();
+    }
+  }
+
   try {
-    const files = await fsPromises.readdir(dirPath);
+    // withFileTypes returns Dirent objects — isDirectory() is free (no extra stat needed)
+    const entries = await fsPromises.readdir(dirPath, { withFileTypes: true });
 
-    for (const file of files) {
-      if (file === "db.json" || file === "notes.json" || file === "pm2-debug.txt" || file.endsWith(".enc") || file === "_vault" || file === "_thumbnails" || file === "_trash" || file === "node_modules" || file === ".next" || file === ".git" || file === "deployments" || file === "_backups" || file.startsWith("watchdog_") || file.endsWith(".tmp")) continue;
+    const fileEntries = [];
 
-      const fullPath = path.join(dirPath, file);
-      
-      let stat;
-      try {
-        stat = await fsPromises.stat(fullPath);
-      } catch (err) {
-        // Skip broken symlinks or unreadable files gracefully without breaking the entire directory scan
-        continue;
-      }
+    for (const entry of entries) {
+      const file = entry.name;
+      if (
+        file === "db.json" || file === "notes.json" || file === "pm2-debug.txt" ||
+        file.endsWith(".enc") || file === "_vault" || file === "_thumbnails" ||
+        file === "_trash" || file === "node_modules" || file === ".next" ||
+        file === ".git" || file === "deployments" || file === "_backups" ||
+        file.startsWith("watchdog_") || file.endsWith(".tmp")
+      ) continue;
 
-      if (stat.isDirectory()) {
-        await getAllFilesAsync(fullPath, db, arrayOfFiles);
+      const fullPath = path.join(dirPath, entry.name);
+
+      if (entry.isDirectory()) {
+        // Recurse into subdirectory (still sequential per dir, but parallel within each dir)
+        await getAllFilesAsync(fullPath, db, arrayOfFiles, _thumbSet);
       } else {
+        fileEntries.push({ file, fullPath });
+      }
+    }
+
+    // Parallelize stat() calls in batches of 32 instead of one at a time
+    const BATCH_SIZE = 32;
+    for (let i = 0; i < fileEntries.length; i += BATCH_SIZE) {
+      const batch = fileEntries.slice(i, i + BATCH_SIZE);
+      await Promise.all(batch.map(async ({ file, fullPath }) => {
+        let stat;
+        try {
+          stat = await fsPromises.stat(fullPath);
+        } catch (err) {
+          return; // Skip broken symlinks / unreadable files
+        }
+
         const relativePath = path.relative(UPLOAD_PATH, fullPath).replace(/\\/g, "/");
         const folder = path.dirname(relativePath) === "." ? "root" : path.dirname(relativePath);
         const ext = path.extname(file).toLowerCase();
@@ -640,12 +670,9 @@ async function getAllFilesAsync(dirPath, db, arrayOfFiles = []) {
         const fileKey = `${folder}/${file}`;
         const meta = db.files[fileKey] || { isPublic: true, downloads: 0 };
 
+        // O(1) Set lookup — no disk I/O per file
         const thumbFilename = `${file}-thumb.webp`;
-        let hasThumb = false;
-        try {
-          await fsPromises.access(path.join(THUMBNAIL_PATH, thumbFilename));
-          hasThumb = true;
-        } catch (e) { }
+        const hasThumb = _thumbSet.has(thumbFilename);
 
         arrayOfFiles.push({
           name: file,
@@ -665,7 +692,7 @@ async function getAllFilesAsync(dirPath, db, arrayOfFiles = []) {
           exif: meta.exif || null,
           faceIds: meta.faceIds || []
         });
-      }
+      }));
     }
   } catch (err) {
     console.error("Error reading directory in async scan:", err);
