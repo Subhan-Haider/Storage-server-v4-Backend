@@ -601,7 +601,7 @@ async function getAllFilesAsync(dirPath, db, arrayOfFiles = []) {
     const files = await fsPromises.readdir(dirPath);
 
     for (const file of files) {
-      if (file === "db.json" || file === "_vault" || file === "_thumbnails" || file === "_trash" || file === "node_modules" || file === ".next" || file === ".git" || file === "deployments" || file === "_backups" || file.startsWith("watchdog_") || file.endsWith(".tmp")) continue;
+      if (file === "db.json" || file === "notes.json" || file.endsWith(".enc") || file === "_vault" || file === "_thumbnails" || file === "_trash" || file === "node_modules" || file === ".next" || file === ".git" || file === "deployments" || file === "_backups" || file.startsWith("watchdog_") || file.endsWith(".tmp")) continue;
 
       const fullPath = path.join(dirPath, file);
       
@@ -695,7 +695,7 @@ const getAllFiles = (dirPath, db, arrayOfFiles = []) => {
   if (!fs.existsSync(dirPath)) return arrayOfFiles;
   const files = fs.readdirSync(dirPath);
   files.forEach((file) => {
-    if (file === "db.json" || file === "_thumbnails" || file === "_trash") return;
+    if (file === "db.json" || file === "notes.json" || file.endsWith(".enc") || file === "_vault" || file === "_thumbnails" || file === "_trash" || file === "node_modules" || file === ".next" || file === ".git" || file === "deployments" || file === "_backups" || file.startsWith("watchdog_") || file.endsWith(".tmp")) return;
     const fullPath = path.join(dirPath, file);
     if (fs.statSync(fullPath).isDirectory()) {
       arrayOfFiles = getAllFiles(fullPath, db, arrayOfFiles);
