@@ -4840,7 +4840,7 @@ app.post("/api/apps", async (req, res) => {
     
     const newApp = appsEngine.createApp(name, subdomain, baseDomain, customId);
     try {
-      await cloudflareManager.addRoute(fullDomain, 3000);
+      await cloudflareManager.addRoute(fullDomain, PORT);
     } catch (cfErr) {
       console.warn("Could not add CF route for new app:", cfErr.message);
     }
@@ -4901,7 +4901,7 @@ app.put("/api/apps/:appId", requireAuth, async (req, res) => {
     if (oldDomain !== newDomain) {
       try {
         await cloudflareManager.deleteRoute(oldDomain).catch(() => {});
-        await cloudflareManager.addRoute(newDomain, 3000);
+        await cloudflareManager.addRoute(newDomain, PORT);
       } catch (cfErr) {
         console.warn("Could not update CF route for app:", cfErr.message);
       }
