@@ -560,6 +560,21 @@ const BACKUPS_PATH = path.join(UPLOAD_PATH, "_backups");
   }
 });
 
+// On startup: purge any 0-byte backup zips left from previous failed runs
+try {
+  fs.readdirSync(BACKUPS_PATH)
+    .filter(f => f.startsWith("backup-") && f.endsWith(".zip"))
+    .forEach(f => {
+      const fp = path.join(BACKUPS_PATH, f);
+      try {
+        if (fs.statSync(fp).size === 0) {
+          fs.unlinkSync(fp);
+          console.log(`🗑️ Deleted empty backup on startup: ${f}`);
+        }
+      } catch (e) {}
+    });
+} catch (e) {}
+
 // =====================
 // FFMEG VIDEO COMPRESSION UTILS
 // =====================
@@ -4591,6 +4606,16 @@ async function createBackup() {
       output.on("close", () => {
         const sizeBytes = archive.pointer();
         const sizeMB = (sizeBytes / (1024 * 1024)).toFixed(2);
+
+        // Auto-delete empty backups — a 0-byte zip means nothing was archived
+        if (sizeBytes === 0) {
+          try { fs.unlinkSync(backupFilepath); } catch (e) {}
+          const errMsg = "Backup produced an empty archive (0 bytes) and was automatically deleted.";
+          console.warn(`⚠️ ${errMsg}`);
+          logEvent("BACKUP_FAILED", { filename: backupFilename, error: errMsg });
+          return reject(new Error(errMsg));
+        }
+
         console.log(`⚡ Backup completed: ${backupFilename} (${sizeMB} MB)`);
         
         logEvent("BACKUP_CREATED", { filename: backupFilename, sizeBytes, sizeMB });
