@@ -232,31 +232,10 @@ function registerDevice(appId, fcmToken, deviceName) {
 }
 
 async function sendNotification(appId, title, body, targetToken = null) {
-  const data = getData();
-  let tokens = data.devices.filter(d => d.appId === appId).map(d => d.fcmToken);
-  
-  if (targetToken) {
-    tokens = tokens.filter(t => t === targetToken);
+  if (global.sendWSNotification) {
+    return global.sendWSNotification(appId, title, body, targetToken);
   }
-  
-  if (tokens.length === 0) {
-    return { success: false, message: "No devices found to notify" };
-  }
-
-  if (!admin.apps.length) {
-    return { success: false, message: "Firebase Admin not initialized" };
-  }
-
-  try {
-    const response = await admin.messaging().sendMulticast({
-      tokens,
-      notification: { title, body }
-    });
-    return { success: true, response };
-  } catch (error) {
-    console.error("[AppsEngine] Notification failed:", error);
-    return { success: false, error: error.message };
-  }
+  return { success: false, message: "WebSocket server not running" };
 }
 
 module.exports = {

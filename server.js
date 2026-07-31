@@ -6475,10 +6475,22 @@ try {
   const pty = require("node-pty");
 
   const wss = new WebSocket.Server({ noServer: true });
+  const appPushWss = new WebSocket.Server({ noServer: true });
 
   server.on("upgrade", async (request, socket, head) => {
-    // Only handle /terminal upgrades
     const url = new URL(request.url, `http://${request.headers.host}`);
+    
+    // Handle Custom Push Notification WebSockets
+    if (url.pathname.startsWith("/api/apps/") && url.pathname.endsWith("/ws")) {
+      appPushWss.handleUpgrade(request, socket, head, (ws) => {
+        const parts = url.pathname.split('/');
+        ws.appId = parts[3]; 
+        appPushWss.emit("connection", ws, request);
+      });
+      return;
+    }
+
+    // Only handle /terminal upgrades beyond this point
     if (url.pathname !== "/terminal") {
       socket.destroy();
       return;
@@ -6557,10 +6569,33 @@ try {
     });
   });
 
+  appPushWss.on("connection", (ws) => {
+    ws.on("message", (msg) => {
+      try {
+        const data = JSON.parse(msg.toString());
+        if (data.type === "register") {
+          ws.fcmToken = data.token; 
+          appsEngine.registerDevice(ws.appId, data.token, data.deviceName || "WebSocket Device");
+        }
+      } catch (e) {}
+    });
+  });
+
+  global.sendWSNotification = (appId, title, body, targetToken) => {
+    let count = 0;
+    appPushWss.clients.forEach(client => {
+      if (client.readyState === WebSocket.OPEN && client.appId === appId) {
+        if (targetToken && client.fcmToken !== targetToken) return;
+        client.send(JSON.stringify({ type: "push_notification", title, body }));
+        count++;
+      }
+    });
+    return { success: true, message: `Sent to ${count} active devices over WebSocket` };
+  };
+
   console.log("⚡ WebSocket terminal server initialized on /terminal");
+  console.log("⚡ Custom Push Notification WebSocket initialized on /api/apps/:appId/ws");
 } catch (e) {
   console.warn("⚠️  WebSocket terminal disabled (node-pty or ws not installed):", e.message);
   console.warn("   To enable: npm install ws node-pty");
 }
-
-
