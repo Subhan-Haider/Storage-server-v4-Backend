@@ -5624,6 +5624,13 @@ app.post("/api/deployments/projects", requireAuth, (req, res) => {
 });
 
 app.post("/api/deployments/projects/:id", requireAuth, async (req, res) => {
+  // Sanitize domains if provided
+  if (req.body.domains && Array.isArray(req.body.domains)) {
+    req.body.domains = req.body.domains.map(d => 
+      typeof d === 'string' ? d.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim() : d
+    ).filter(Boolean);
+  }
+
   const oldProject = deploymentEngine.getProject(req.params.id);
   const project = deploymentEngine.updateProject(req.params.id, req.body);
   
