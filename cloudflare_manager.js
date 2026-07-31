@@ -96,6 +96,30 @@ async function autoFixLocalhost() {
         console.log("Auto-fixed localhost to 127.0.0.1 in Cloudflare config.");
         await restartTunnel().catch(() => {});
       }
+
+      // Also auto-fix any App Domains that were accidentally pointing to 3000
+      let appRouteChanged = false;
+      try {
+        const appsEngine = require('./apps_engine');
+        const apps = appsEngine.getApps();
+        apps.forEach(app => {
+          let domain = app.customDomain || (app.subdomain + '.' + (app.baseDomain || 'lootops.me'));
+          let found = ingressNode.items.find(i => i.has('hostname') && i.get('hostname') === domain);
+          if (found) {
+            let svc = found.get('service');
+            if (svc && typeof svc === 'string' && svc.endsWith(':3000')) {
+              found.set('service', 'http://127.0.0.1:5000');
+              appRouteChanged = true;
+            }
+          }
+        });
+      } catch (e) {}
+      
+      if (appRouteChanged) {
+        fs.writeFileSync(CONFIG_PATH, String(doc), 'utf8');
+        console.log("Auto-fixed App Cloudflare routes from 3000 to 5000.");
+        await restartTunnel().catch(() => {});
+      }
     }
   } catch (e) {
     console.error("Failed to auto-fix localhost:", e);

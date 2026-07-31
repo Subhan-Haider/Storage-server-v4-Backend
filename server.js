@@ -186,8 +186,13 @@ exec("ffmpeg -version", (err) => {
 
 // CUSTOM DOMAIN / PAGES MIDDLEWARE
 app.use((req, res, next) => {
-  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  let host = req.headers['x-forwarded-host'] || req.headers.host;
   if (!host) return next();
+  
+  // Strip port if present
+  if (host.includes(':')) {
+    host = host.split(':')[0];
+  } if (!host) return next();
   
   if (req.path.startsWith('/api/') || req.path.startsWith('/_next/') || req.path === '/favicon.ico') {
     return next();
