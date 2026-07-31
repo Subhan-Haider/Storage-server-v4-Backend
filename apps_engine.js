@@ -188,6 +188,27 @@ function addCrashReport(appId, errorLog, deviceInfo) {
   };
   data.crashes.push(report);
   saveData(data);
+  
+  // Fire Discord Webhook if configured
+  const app = data.apps.find(a => a.id === appId);
+  if (app && app.discordWebhookUrl) {
+    fetch(app.discordWebhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        embeds: [{
+          title: `🚨 New Crash Report: ${app.name}`,
+          color: 16711680,
+          fields: [
+            { name: "Device Info", value: deviceInfo || "Unknown Device" },
+            { name: "Error Log", value: `\`\`\`\n${(errorLog || "Unknown error").substring(0, 1000)}\n\`\`\`` }
+          ],
+          timestamp: report.timestamp
+        }]
+      })
+    }).catch(err => console.error("[Discord Webhook] Failed to send crash alert:", err.message));
+  }
+  
   return report;
 }
 

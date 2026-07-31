@@ -183,6 +183,43 @@ exec("ffmpeg -version", (err) => {
 // =====================
 // MIDDLEWARE
 // =====================
+
+// CUSTOM DOMAIN / PAGES MIDDLEWARE
+app.use((req, res, next) => {
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (!host) return next();
+  
+  if (req.path.startsWith('/api/') || req.path.startsWith('/_next/') || req.path === '/favicon.ico') {
+    return next();
+  }
+
+  const appsEngine = require('./apps_engine');
+  const apps = appsEngine.getApps();
+  const matchedApp = apps.find(a => 
+    (a.customDomain && a.customDomain === host) || 
+    (`${a.subdomain}.${a.baseDomain || 'lootops.me'}` === host)
+  );
+
+  if (matchedApp) {
+    const pages = appsEngine.getAppPages(matchedApp.id);
+    if (pages && pages.length > 0) {
+      const page = pages.find(p => p.path === req.path);
+      if (page) {
+        if (page.type === 'html') {
+          res.setHeader('Content-Type', 'text/html');
+        } else if (page.type === 'markdown') {
+          res.setHeader('Content-Type', 'text/plain');
+        } else {
+          res.setHeader('Content-Type', 'text/plain');
+        }
+        return res.send(page.content);
+      }
+    }
+    // If no page matched but domain matched, return a 404
+    return res.status(404).send('<h1>404 Not Found</h1><p>The requested page was not found on this app.</p>');
+  }
+  next();
+});
 // Trust the first proxy (nginx) so X-Forwarded-For is read correctly
 // Required for express-rate-limit to work behind a reverse proxy
 app.set("trust proxy", 1);
@@ -4817,7 +4854,7 @@ app.post("/api/apps", async (req, res) => {
 app.put("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
-    const { name, subdomain, baseDomain, forceTransfer } = req.body;
+    const { name, subdomain, baseDomain, forceTransfer, discordWebhookUrl } = req.body;
     
     const oldApp = appsEngine.getApps().find(a => a.id === appId);
     if (!oldApp) return res.status(404).json({ error: "App not found" });
@@ -4859,7 +4896,7 @@ app.put("/api/apps/:appId", requireAuth, async (req, res) => {
       }
     }
     
-    const updated = appsEngine.updateApp(appId, { name, subdomain, baseDomain });
+    const updated = appsEngine.updateApp(appId, { name, subdomain, baseDomain, discordWebhookUrl });
     
     if (oldDomain !== newDomain) {
       try {
