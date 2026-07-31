@@ -166,6 +166,17 @@ function getCrashes(appId) {
   return data.crashes.filter(c => c.appId === appId);
 }
 
+function clearCrashes(appId) {
+  const data = getData();
+  const initialLength = data.crashes.length;
+  data.crashes = data.crashes.filter(c => c.appId !== appId);
+  if (data.crashes.length < initialLength) {
+    saveData(data);
+    return true;
+  }
+  return false;
+}
+
 function addCrashReport(appId, errorLog, deviceInfo) {
   const data = getData();
   const report = {
@@ -260,6 +271,7 @@ module.exports = {
   updateAppPages,
   getAppPages,
   getCrashes,
+  clearCrashes,
   addCrashReport,
   getAppEvents,
   logAppEvent,

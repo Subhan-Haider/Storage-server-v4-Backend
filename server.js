@@ -5025,6 +5025,19 @@ app.delete("/api/apps/:appId/devices/:token", requireAuth, (req, res) => {
   }
 });
 
+app.delete("/api/apps/:appId/crashes", requireAuth, (req, res) => {
+  try {
+    const success = appsEngine.clearCrashes(req.params.appId);
+    if (success) {
+      res.json({ success: true });
+    } else {
+      res.json({ success: true, message: "No crashes to clear" });
+    }
+  } catch (err) {
+    res.status(500).json({ error: "Failed to clear crashes" });
+  }
+});
+
 app.post("/api/apps/:appId/crash", (req, res) => {
   const { appId } = req.params;
   const { errorLog, deviceInfo, apiKey } = req.body;
