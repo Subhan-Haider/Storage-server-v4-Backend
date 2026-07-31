@@ -5011,6 +5011,20 @@ app.get("/api/apps/:appId/devices", requireAuth, (req, res) => {
   }
 });
 
+app.delete("/api/apps/:appId/devices/:token", requireAuth, (req, res) => {
+  try {
+    const { appId, token } = req.params;
+    const success = appsEngine.deleteDevice(appId, token);
+    if (success) {
+      res.json({ success: true });
+    } else {
+      res.status(404).json({ error: "Device not found" });
+    }
+  } catch (err) {
+    res.status(500).json({ error: "Failed to delete device" });
+  }
+});
+
 app.post("/api/apps/:appId/crash", (req, res) => {
   const { appId } = req.params;
   const { errorLog, deviceInfo, apiKey } = req.body;

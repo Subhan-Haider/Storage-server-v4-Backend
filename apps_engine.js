@@ -231,6 +231,17 @@ function registerDevice(appId, fcmToken, deviceName) {
   saveData(data);
 }
 
+function deleteDevice(appId, fcmToken) {
+  const data = getData();
+  const initialLength = data.devices.length;
+  data.devices = data.devices.filter(d => !(d.appId === appId && d.fcmToken === fcmToken));
+  if (data.devices.length < initialLength) {
+    saveData(data);
+    return true;
+  }
+  return false;
+}
+
 async function sendNotification(appId, title, body, targetToken = null) {
   if (global.sendWSNotification) {
     return global.sendWSNotification(appId, title, body, targetToken);
@@ -254,5 +265,6 @@ module.exports = {
   logAppEvent,
   getDevices,
   registerDevice,
+  deleteDevice,
   sendNotification
 };
