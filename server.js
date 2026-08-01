@@ -501,7 +501,7 @@ const requireAdmin = (req, res, next) => {
 const requirePermission = (action) => {
   return (req, res, next) => {
     // API Keys bypass granular permissions
-    if (req.user && req.user.uid === "api-key-access") {
+    if (req.user && (req.user.isApiKey || req.user.uid === "api-key-access" || req.user.uid === "api-key-user")) {
       return next();
     }
 
