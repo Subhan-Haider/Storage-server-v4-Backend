@@ -1644,8 +1644,9 @@ app.post("/upload", apiLimiter, requireUploadAuth, requirePermission("canUpload"
 
     // Update DB
     const fileKey = `${folderName}/${finalFilename}`;
+    const isPrivate = req.body.private === "true" || req.body.private === true;
     db.files[fileKey] = {
-      isPublic: true,
+      isPublic: !isPrivate,
       downloads: 0,
       hash: fileHash,
       pinned: false,
