@@ -5212,11 +5212,11 @@ app.get("/api/apps/:appId/crashes", (req, res) => {
 
 app.post("/api/apps/:appId/notify", async (req, res) => {
   const { appId } = req.params;
-  const { title, body, targetToken } = req.body;
+  const { title, body, targetToken, icon } = req.body;
   if (!title || !body) return res.status(400).json({ error: "Title and body required" });
 
   try {
-    const result = await appsEngine.sendNotification(appId, title, body, targetToken);
+    const result = await appsEngine.sendNotification(appId, title, body, targetToken, icon);
     res.json(result);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -6826,12 +6826,12 @@ try {
     });
   });
 
-  global.sendWSNotification = (appId, title, body, targetToken) => {
+  global.sendWSNotification = (appId, title, body, targetToken, icon) => {
     let count = 0;
     appPushWss.clients.forEach(client => {
       if (client.readyState === WebSocket.OPEN && client.appId === appId) {
         if (targetToken && client.fcmToken !== targetToken) return;
-        client.send(JSON.stringify({ type: "push_notification", title, body }));
+        client.send(JSON.stringify({ type: "push_notification", title, body, icon: icon || "ic_dialog_email" }));
         count++;
       }
     });
