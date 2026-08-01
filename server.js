@@ -6433,6 +6433,72 @@ app.post("/api/vault/verify", requireAuth, (req, res) => {
   res.json({ token });
 });
 
+app.post("/api/vault/email/send", requireAuth, async (req, res) => {
+  try {
+    const db = readDb();
+    const email = req.user.email || req.user.uid;
+    const vault = db.vaults?.[email];
+    if (!vault) return res.status(400).json({ error: "Vault not set up" });
+
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+    
+    if (!db.mfaCodes) db.mfaCodes = {};
+    db.mfaCodes[email] = { code, expiresAt };
+    writeDb(db);
+
+    const mailOptions = {
+      from: process.env.EMAIL_USER,
+      to: email,
+      subject: "Vault Unlock Code",
+      text: `Your Vault unlock code is: ${code}\nThis code will expire in 10 minutes.`,
+      html: `<h2>Vault Unlock Code</h2><p>Your unlock code is: <strong>${code}</strong></p><p>This code will expire in 10 minutes.</p>`,
+    };
+
+    await transporter.sendMail(mailOptions);
+    res.json({ success: true, message: "Verification email sent" });
+  } catch (error) {
+    console.error("Failed to send unlock code:", error);
+    res.status(500).json({ error: "Failed to send unlock code" });
+  }
+});
+
+app.post("/api/vault/email/verify", requireAuth, (req, res) => {
+  const { code } = req.body;
+  if (!code) return res.status(400).json({ error: "Code is required" });
+  const db = readDb();
+  const email = req.user.email || req.user.uid;
+  
+  const vault = db.vaults?.[email];
+  if (!vault) return res.status(400).json({ error: "Vault not set up" });
+
+  if (!db.mfaCodes || !db.mfaCodes[email]) {
+    return res.status(400).json({ error: "Invalid or expired code" });
+  }
+  
+  if (db.mfaCodes[email].code !== code) {
+    return res.status(400).json({ error: "Incorrect code" });
+  }
+  
+  if (Date.now() > db.mfaCodes[email].expiresAt) {
+    delete db.mfaCodes[email];
+    writeDb(db);
+    return res.status(400).json({ error: "Code has expired" });
+  }
+  
+  delete db.mfaCodes[email];
+  writeDb(db);
+  
+  const token = crypto.randomBytes(32).toString("hex");
+  vaultTokens[token] = { email, expires: Date.now() + 30 * 60 * 1000 };
+  res.json({ token, success: true });
+});
+
+app.get("/api/vault/skip-token", requireAuth, (req, res) => {
+  return res.status(403).json({ error: "Skip token not allowed" });
+});
+
+
 app.post("/api/vault/change-pin", requireAuth, (req, res) => {
   const { currentPin, newPin } = req.body;
   const db = readDb();
