@@ -4322,7 +4322,21 @@ app.post("/auth/forgot-password", async (req, res) => {
   const { email } = req.body;
   if (!email) return res.status(400).json({ error: "email is required" });
   try {
-    const resetLink = "http://localhost:3000/reset";
+    const dbData = readDb();
+    const uid = Object.keys(dbData.users || {}).find(k => dbData.users[k].email === email);
+    if (!uid) {
+       return res.json({ success: true, message: "If an account exists, a password reset email has been sent." });
+    }
+    
+    const crypto = require("crypto");
+    const token = crypto.randomBytes(32).toString('hex');
+    dbData.users[uid].resetToken = token;
+    dbData.users[uid].resetTokenExpiry = Date.now() + 3600000;
+    writeDb(dbData);
+    
+    const frontendUrl = process.env.FRONTEND_URL || req.headers.origin || "http://localhost:3000";
+    const resetLink = `${frontendUrl}/reset?token=${token}`;
+    
     if (transporter) {
       await transporter.sendMail({
         from: process.env.SMTP_FROM || process.env.SMTP_USER,
@@ -4338,15 +4352,48 @@ app.post("/auth/forgot-password", async (req, res) => {
             </div>
           </div>`,
       });
+    } else {
+      console.log("Mock Email Reset Link:", resetLink);
     }
-    res.json({ success: true, message: "Password reset email sent." });
+    res.json({ success: true, message: "If an account exists, a password reset email has been sent." });
   } catch (err) {
-    if (err.code === "auth/user-not-found") {
-      // Return success anyway to prevent email enumeration
-      return res.json({ success: true, message: "Password reset email sent." });
-    }
     console.error("Forgot password error:", err);
     res.status(500).json({ error: "Failed to send password reset email." });
+  }
+});
+
+// POST /auth/reset-password — Complete password reset
+app.post("/auth/reset-password", async (req, res) => {
+  const { token, newPassword } = req.body;
+  if (!token || !newPassword) return res.status(400).json({ error: "Token and new password are required" });
+  if (newPassword.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
+  
+  try {
+    const dbData = readDb();
+    let targetUid = null;
+    
+    for (const uid in dbData.users) {
+      const user = dbData.users[uid];
+      if (user.resetToken === token) {
+        if (Date.now() > user.resetTokenExpiry) {
+           return res.status(400).json({ error: "Reset token has expired. Please request a new one." });
+        }
+        targetUid = uid;
+        break;
+      }
+    }
+    
+    if (!targetUid) return res.status(400).json({ error: "Invalid or expired reset token." });
+    
+    dbData.users[targetUid].passwordHash = await bcrypt.hash(newPassword, 12);
+    delete dbData.users[targetUid].resetToken;
+    delete dbData.users[targetUid].resetTokenExpiry;
+    
+    writeDb(dbData);
+    res.json({ success: true, message: "Password has been successfully reset." });
+  } catch (err) {
+    console.error("Reset password error:", err);
+    res.status(500).json({ error: "Failed to reset password." });
   }
 });
 
