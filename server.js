@@ -43,9 +43,20 @@ app.use(cookieParser());
 // SECURITY & MIDDLEWARE
 // =====================
 app.use(helmet({
-  crossOriginResourcePolicy: false, // Allow images/files to be loaded from other origins
-  frameguard: false,                // Allow iframes (needed for HTML live preview)
-  contentSecurityPolicy: false,     // Disable default CSP which includes frame-ancestors 'self'
+  crossOriginResourcePolicy: false,
+  frameguard: false,
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net"],
+      imgSrc: ["'self'", "data:", "blob:", "https:", "http:"],
+      mediaSrc: ["'self'", "data:", "blob:", "https:", "http:"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com", "https://cdnjs.cloudflare.com"],
+      connectSrc: ["'self'", "https:", "http:"],
+      frameSrc: ["'self'", "https:", "http:"],
+    }
+  }
 }));
 
 let dynamicOrigins = []; // Loaded later from db.json
@@ -504,11 +515,17 @@ const requireAuth = async (req, res, next) => {
     // verifyIdToken is called on EVERY request — caching avoids repeated Firebase SDK calls.
     const decoded = await getCachedVerifiedToken(token);
     const dbData = readDb(); // Fix #2: single readDb call, reused below
-    const userRecord = dbData.users[decoded.email];
+    const userRecord = dbData.users[decoded.email] || Object.values(dbData.users).find(u => u.uid === decoded.uid);
 
     if (!userRecord) {
       console.warn(`Unauthorized login attempt from: ${decoded.email}`);
       return res.status(403).json({ error: "Email not authorized", email: decoded.email });
+    }
+
+    // Token version check (Global Logout)
+    if ((decoded.tokenVersion || 0) < (userRecord.tokenVersion || 0)) {
+      _tokenCache.delete(token);
+      return res.status(401).json({ error: "Session expired due to security policy or password change." });
     }
 
     req.userRole = userRecord.role;
@@ -4200,8 +4217,8 @@ app.post("/auth/register", async (req, res) => {
   if (!email || !password) {
     return res.status(400).json({ error: "email and password are required" });
   }
-  if (password.length < 6) {
-    return res.status(400).json({ error: "Password must be at least 6 characters" });
+  if (password.length < 8 || !/[A-Z]/.test(password) || !/[0-9]/.test(password) || !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) {
+    return res.status(400).json({ error: "Password must be at least 8 characters long, and contain at least one uppercase letter, one number, and one special character." });
   }
 
   let assignedRole = "super_admin";
@@ -4315,24 +4332,37 @@ app.post("/auth/login", async (req, res) => {
     if (!user) {
       const err = new Error(); err.response = { data: { error: { message: "EMAIL_NOT_FOUND" } } }; throw err;
     }
+    const uid = user.uid || Object.keys(dbData.users).find(k => dbData.users[k].email === email);
+    
+    // Check lockout
+    if (user.lockedUntil && Date.now() < user.lockedUntil) {
+      const remainingMinutes = Math.ceil((user.lockedUntil - Date.now()) / 60000);
+      return res.status(403).json({ error: `Account locked due to too many failed attempts. Try again in ${remainingMinutes} minutes.` });
+    }
+
     const isValid = await bcrypt.compare(password, user.passwordHash || "");
     if (!isValid) {
-       // if passwordHash is missing but password matches (fallback for migrated users? no, we start fresh)
+       // Increment failed logins
+       dbData.users[uid].failedLogins = (dbData.users[uid].failedLogins || 0) + 1;
+       if (dbData.users[uid].failedLogins >= 5) {
+         dbData.users[uid].lockedUntil = Date.now() + 15 * 60 * 1000; // 15 mins
+       }
+       writeDb(dbData);
        const err = new Error(); err.response = { data: { error: { message: "INVALID_PASSWORD" } } }; throw err;
     }
-    const uid = user.uid || Object.keys(dbData.users).find(k => dbData.users[k].email === email);
-    const idToken = jwt.sign({ uid, email: user.email, name: user.name }, process.env.JWT_SECRET || "default_secret", { expiresIn: "24h" });
-    const expiresIn = 86400;
-
-    // Update lastLogin in Firestore
+    
+    // Update lastLogin in Firestore / DB and reset lockout
     try {
-      const dbData = readDb();
-        if (!dbData.users) dbData.users = {};
-        if (dbData.users[uid]) {
-          dbData.users[uid].lastLogin = new Date().toISOString();
-          writeDb(dbData);
-        }
+      if (dbData.users[uid]) {
+        dbData.users[uid].lastLogin = new Date().toISOString();
+        dbData.users[uid].failedLogins = 0;
+        dbData.users[uid].lockedUntil = null;
+        writeDb(dbData);
+      }
     } catch (_) {}
+
+    const idToken = jwt.sign({ uid, email: user.email, name: user.name, tokenVersion: dbData.users[uid].tokenVersion || 0 }, process.env.JWT_SECRET || "default_secret", { expiresIn: "24h" });
+    const expiresIn = 86400;
 
     // Fetch profile
     let profile = {};
@@ -4547,7 +4577,9 @@ app.get("/reset-password", (req, res) => {
 app.post("/auth/reset-password", async (req, res) => {
   const { token, newPassword } = req.body;
   if (!token || !newPassword) return res.status(400).json({ error: "Token and new password are required" });
-  if (newPassword.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
+  if (newPassword.length < 8 || !/[A-Z]/.test(newPassword) || !/[0-9]/.test(newPassword) || !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(newPassword)) {
+    return res.status(400).json({ error: "Password must be at least 8 characters long, and contain at least one uppercase letter, one number, and one special character." });
+  }
   
   try {
     const dbData = readDb();
@@ -4567,6 +4599,7 @@ app.post("/auth/reset-password", async (req, res) => {
     if (!targetUid) return res.status(400).json({ error: "Invalid or expired reset token." });
     
     dbData.users[targetUid].passwordHash = await bcrypt.hash(newPassword, 12);
+    dbData.users[targetUid].tokenVersion = (dbData.users[targetUid].tokenVersion || 0) + 1; // Global Logout
     delete dbData.users[targetUid].resetToken;
     delete dbData.users[targetUid].resetTokenExpiry;
     
@@ -4634,6 +4667,9 @@ app.post("/auth/update-password", requireUserAuth, async (req, res) => {
   if (!currentPassword || !newPassword) {
     return res.status(400).json({ error: "Current and new passwords are required." });
   }
+  if (newPassword.length < 8 || !/[A-Z]/.test(newPassword) || !/[0-9]/.test(newPassword) || !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(newPassword)) {
+    return res.status(400).json({ error: "Password must be at least 8 characters long, and contain at least one uppercase letter, one number, and one special character." });
+  }
   try {
     const dbData = readDb();
     if (!dbData.users) dbData.users = {};
@@ -4644,6 +4680,7 @@ app.post("/auth/update-password", requireUserAuth, async (req, res) => {
     if (!isValid) return res.status(401).json({ error: "Incorrect current password." });
 
     user.passwordHash = await bcrypt.hash(newPassword, 12);
+    user.tokenVersion = (user.tokenVersion || 0) + 1; // Global Logout
     writeDb(dbData);
     res.json({ success: true, message: "Password updated successfully." });
   } catch (err) {
