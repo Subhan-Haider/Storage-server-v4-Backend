@@ -1095,7 +1095,7 @@ app.get(/^\/file-serve\/(.*)/, async (req, res) => {
       return res.status(401).json({ error: "Unauthorized: Private file" });
     }
     try {
-      await admin.auth().verifyIdToken(token);
+      jwt.verify(token, process.env.JWT_SECRET || "default_secret");
     } catch {
       return res.status(401).json({ error: "Unauthorized: Invalid token" });
     }
@@ -1201,7 +1201,7 @@ app.get(/^\/file-download\/(.*)/, async (req, res) => {
       return res.status(401).json({ error: "Unauthorized: Private file" });
     }
     try {
-      await admin.auth().verifyIdToken(token);
+      jwt.verify(token, process.env.JWT_SECRET || "default_secret");
     } catch {
       return res.status(401).json({ error: "Unauthorized: Invalid token" });
     }
