@@ -212,12 +212,39 @@ app.use((req, res, next) => {
       if (page) {
         if (page.type === 'html') {
           res.setHeader('Content-Type', 'text/html');
+          return res.send(page.content);
         } else if (page.type === 'markdown') {
-          res.setHeader('Content-Type', 'text/plain');
+          res.setHeader('Content-Type', 'text/html');
+          const { marked } = require('marked');
+          const htmlContent = marked.parse(page.content);
+          return res.send(`
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1">
+              <title>${matchedApp.name || 'App'}</title>
+              <style>
+                body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; padding: 2rem; max-width: 800px; margin: 0 auto; color: #333; }
+                h1, h2, h3, h4, h5, h6 { margin-top: 1.5em; margin-bottom: 0.5em; }
+                pre { background: #f6f8fa; padding: 16px; overflow: auto; border-radius: 6px; }
+                code { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace; background: #f6f8fa; padding: 0.2em 0.4em; border-radius: 3px; font-size: 85%; }
+                pre code { background: transparent; padding: 0; }
+                a { color: #0969da; text-decoration: none; }
+                a:hover { text-decoration: underline; }
+                img { max-width: 100%; box-sizing: content-box; background-color: #fff; }
+                blockquote { padding: 0 1em; color: #57606a; border-left: .25em solid #d0d7de; margin: 0; }
+              </style>
+            </head>
+            <body>
+              ${htmlContent}
+            </body>
+            </html>
+          `);
         } else {
           res.setHeader('Content-Type', 'text/plain');
+          return res.send(page.content);
         }
-        return res.send(page.content);
       }
     }
     // If no page matched but domain matched, return a 404
