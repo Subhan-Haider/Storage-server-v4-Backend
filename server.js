@@ -4268,8 +4268,7 @@ app.post("/auth/login", async (req, res) => {
   if (!email || !password) {
     return res.status(400).json({ error: "email and password are required" });
   }
-  if (!FIREBASE_WEB_API_KEY) {
-    return res.status(503).json({ error: "FIREBASE_WEB_API_KEY is not configured on the server." });
+  );
   }
   try {
     const axios = require("axios");
