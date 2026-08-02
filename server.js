@@ -4268,8 +4268,7 @@ app.post("/auth/login", async (req, res) => {
   if (!email || !password) {
     return res.status(400).json({ error: "email and password are required" });
   }
-  );
-  }
+
   try {
     const axios = require("axios");
     const dbData = readDb();
