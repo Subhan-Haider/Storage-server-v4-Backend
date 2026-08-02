@@ -1653,12 +1653,12 @@ app.post("/upload", apiLimiter, requireUploadAuth, requirePermission("canUpload"
     let folderName = req.body.folder ? req.body.folder.replace(/[^a-zA-Z0-9.\-_/]/g, "") : "root";
     
     // Multi-tenant quota enforcement
-    const db = readDb();
-    const user = db.users[req.user.email] || {};
+    const quotaDb = readDb();
+    const user = quotaDb.users[req.user.email] || {};
     const quota = user.storageQuotaBytes;
     if (quota) {
       let used = 0;
-      Object.values(db.files || {}).forEach(f => {
+      Object.values(quotaDb.files || {}).forEach(f => {
         if (f.owner === req.user.email) used += (f.size || 0);
       });
       if (used + req.file.size > quota) {
