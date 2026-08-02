@@ -210,10 +210,11 @@ app.use((req, res, next) => {
     if (pages && pages.length > 0) {
       const page = pages.find(p => p.path === req.path);
       if (page) {
-        if (page.type === 'html') {
+        const type = (page.type || '').toLowerCase();
+        if (type === 'html') {
           res.setHeader('Content-Type', 'text/html');
           return res.send(page.content);
-        } else if (page.type === 'markdown') {
+        } else if (type === 'markdown') {
           res.setHeader('Content-Type', 'text/html');
           const { marked } = require('marked');
           const htmlContent = marked.parse(page.content);
