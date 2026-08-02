@@ -4334,8 +4334,8 @@ app.post("/auth/forgot-password", async (req, res) => {
     dbData.users[uid].resetTokenExpiry = Date.now() + 3600000;
     writeDb(dbData);
     
-    const frontendUrl = process.env.FRONTEND_URL || req.headers.origin || "http://localhost:3000";
-    const resetLink = `${frontendUrl}/reset?token=${token}`;
+    const backendUrl = req.protocol + "://" + req.get("host");
+    const resetLink = `${backendUrl}/reset-password?token=${token}`;
     
     if (transporter) {
       await transporter.sendMail({
@@ -4360,6 +4360,115 @@ app.post("/auth/forgot-password", async (req, res) => {
     console.error("Forgot password error:", err);
     res.status(500).json({ error: "Failed to send password reset email." });
   }
+});
+// GET /reset-password — Serve the standalone reset password HTML page
+app.get("/reset-password", (req, res) => {
+  const token = req.query.token;
+  if (!token) return res.status(400).send("Invalid or missing reset token.");
+  
+  const html = `
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="UTF-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>Reset Password</title>
+      <style>
+        body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: linear-gradient(to bottom right, #f1f5f9, #eef2ff, #faf5ff); display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+        .card { background: white; padding: 40px; border-radius: 24px; box-shadow: 0 20px 40px -10px rgba(0,0,0,0.1); border: 1px solid #e2e8f0; width: 100%; max-width: 400px; box-sizing: border-box; }
+        .icon { background: #eef2ff; color: #4f46e5; width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; }
+        .icon svg { width: 24px; height: 24px; }
+        h1 { margin: 0 0 8px; font-size: 24px; font-weight: 700; color: #0f172a; text-align: center; }
+        p.subtitle { margin: 0 0 32px; color: #64748b; text-align: center; font-size: 14px; }
+        .form-group { margin-bottom: 16px; }
+        label { display: block; font-size: 12px; font-weight: 600; color: #475569; margin-bottom: 6px; }
+        input { width: 100%; padding: 12px 16px; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc; font-size: 14px; color: #0f172a; box-sizing: border-box; outline: none; transition: all 0.2s; }
+        input:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,0.2); }
+        button { width: 100%; padding: 14px; background: linear-gradient(to right, #4f46e5, #9333ea); color: white; border: none; border-radius: 12px; font-weight: 700; font-size: 14px; cursor: pointer; margin-top: 8px; transition: opacity 0.2s; }
+        button:hover { opacity: 0.9; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        .alert { padding: 12px 16px; border-radius: 12px; font-size: 14px; margin-bottom: 24px; display: none; }
+        .alert.error { background: #fef2f2; border: 1px solid #fee2e2; color: #dc2626; display: block; }
+        .alert.success { background: #ecfdf5; border: 1px solid #d1fae5; color: #059669; display: block; text-align: center; }
+      </style>
+    </head>
+    <body>
+      <div class="card" id="card">
+        <div class="icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+        </div>
+        <h1 id="title">Choose a new password</h1>
+        <p class="subtitle" id="subtitle">Enter your new password below.</p>
+        
+        <div id="alertBox" class="alert"></div>
+        
+        <form id="resetForm">
+          <div class="form-group">
+            <label>New Password</label>
+            <input type="password" id="password" required placeholder="••••••••">
+          </div>
+          <div class="form-group">
+            <label>Confirm Password</label>
+            <input type="password" id="confirmPassword" required placeholder="••••••••">
+          </div>
+          <button type="submit" id="submitBtn">Reset Password</button>
+        </form>
+      </div>
+
+      <script>
+        const form = document.getElementById('resetForm');
+        const alertBox = document.getElementById('alertBox');
+        const submitBtn = document.getElementById('submitBtn');
+        const token = "${token}";
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const p1 = document.getElementById('password').value;
+          const p2 = document.getElementById('confirmPassword').value;
+          
+          if (p1 !== p2) {
+            alertBox.className = 'alert error';
+            alertBox.innerText = 'Passwords do not match.';
+            return;
+          }
+          if (p1.length < 6) {
+            alertBox.className = 'alert error';
+            alertBox.innerText = 'Password must be at least 6 characters.';
+            return;
+          }
+          
+          alertBox.style.display = 'none';
+          submitBtn.disabled = true;
+          submitBtn.innerText = 'Resetting...';
+          
+          try {
+            const res = await fetch('/auth/reset-password', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ token, newPassword: p1 })
+            });
+            const data = await res.json();
+            
+            if (!res.ok) throw new Error(data.error || 'Failed to reset');
+            
+            form.style.display = 'none';
+            document.getElementById('title').innerText = 'Success!';
+            document.getElementById('subtitle').innerText = 'Your password has been reset.';
+            alertBox.className = 'alert success';
+            alertBox.innerHTML = 'You can now close this tab and sign in.';
+            
+          } catch (err) {
+            alertBox.className = 'alert error';
+            alertBox.innerText = err.message;
+            submitBtn.disabled = false;
+            submitBtn.innerText = 'Reset Password';
+          }
+        });
+      </script>
+    </body>
+    </html>
+  `;
+  res.send(html);
 });
 
 // POST /auth/reset-password — Complete password reset
