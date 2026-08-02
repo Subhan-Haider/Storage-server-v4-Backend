@@ -812,7 +812,8 @@ async function getAllFilesAsync(dirPath, db, arrayOfFiles = [], _thumbSet = null
           tags: meta.tags || [],
           note: meta.note || "",
           exif: meta.exif || null,
-          faceIds: meta.faceIds || []
+          faceIds: meta.faceIds || [],
+          owner: meta.owner || "setupg98@gmail.com"
         });
       }));
     }
@@ -1482,13 +1483,19 @@ app.post("/api/auth/logout", (req, res) => {
 
 // 1. GET ALL FILES
 app.get("/admin/files", requireAuth, (req, res) => {
-  res.json(fileCache);
+  if (req.user.role === "super_admin" || req.user.role === "admin") {
+    res.json(fileCache);
+  } else {
+    res.json(fileCache.filter(f => f.owner === req.user.email));
+  }
 });
 
 // 2. GET STATS WITH FOLDER BREAKDOWNS
 app.get("/admin/stats", requireAuth, (req, res) => {
   try {
-    const files = fileCache;
+    const files = (req.user.role === "super_admin" || req.user.role === "admin")
+      ? fileCache
+      : fileCache.filter(f => f.owner === req.user.email);
     const totalFiles = files.length;
     const totalSize = files.reduce((acc, file) => acc + file.size, 0);
 
@@ -1627,6 +1634,22 @@ app.post("/upload", apiLimiter, requireUploadAuth, requirePermission("canUpload"
 
     let finalFilename = req.file.filename;
     let folderName = req.body.folder ? req.body.folder.replace(/[^a-zA-Z0-9.\-_/]/g, "") : "root";
+    
+    // Multi-tenant quota enforcement
+    const db = readDb();
+    const user = db.users[req.user.email] || {};
+    const quota = user.storageQuotaBytes;
+    if (quota) {
+      let used = 0;
+      Object.values(db.files || {}).forEach(f => {
+        if (f.owner === req.user.email) used += (f.size || 0);
+      });
+      if (used + req.file.size > quota) {
+         try { fs.unlinkSync(req.file.path); } catch (e) {}
+         return res.status(400).json({ error: "Storage Quota Exceeded. Please upgrade or delete files." });
+      }
+    }
+
     let isImage = req.file.mimetype.startsWith("image/");
     let isVideo = req.file.mimetype.startsWith("video/");
     let hasThumb = false;
@@ -1716,6 +1739,7 @@ app.post("/upload", apiLimiter, requireUploadAuth, requirePermission("canUpload"
     const isPrivate = req.body.private === "true" || req.body.private === true;
     db.files[fileKey] = {
       isPublic: !isPrivate,
+      owner: req.user.email,
       downloads: 0,
       hash: fileHash,
       pinned: false,
@@ -3830,7 +3854,10 @@ app.post("/admin/create-folder", requireAuth, (req, res) => {
     const db = readDb();
     if (!db.folders) db.folders = {};
     if (!db.folders[folder]) {
-      db.folders[folder] = { createdAt: new Date().toISOString() };
+      db.folders[folder] = { 
+        createdAt: new Date().toISOString(),
+        owner: req.user.email
+      };
       writeDb(db);
     }
     
@@ -3851,7 +3878,10 @@ app.get("/admin/folder/:folder", requireAuth, (req, res) => {
   try {
     const { folder } = req.params;
     const files = fileCache.filter(f => f.folder === folder);
-    res.json(files);
+    const filteredFiles = (req.user.role === "super_admin" || req.user.role === "admin")
+      ? files
+      : files.filter(f => f.owner === req.user.email);
+    res.json(filteredFiles);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -3861,7 +3891,9 @@ app.get("/admin/folder/:folder", requireAuth, (req, res) => {
 app.get("/admin/folder-tree", requireAuth, (req, res) => {
   try {
     const db = readDb();
-    const files = fileCache;
+    const files = (req.user.role === "super_admin" || req.user.role === "admin")
+      ? fileCache
+      : fileCache.filter(f => f.owner === req.user.email);
 
     const tree = {};
 
@@ -3895,7 +3927,14 @@ app.get("/admin/folder-tree", requireAuth, (req, res) => {
         if (entry.isDirectory()) {
           const fullPath = path.join(dirPath, entry.name);
           const relativePath = path.relative(UPLOAD_PATH, fullPath).replace(/\\/g, "/");
-          addPathToTree(relativePath);
+          
+          const isAdmin = req.user.role === "super_admin" || req.user.role === "admin";
+          const folderMeta = db.folders && db.folders[relativePath] ? db.folders[relativePath] : {};
+          const owner = folderMeta.owner || "setupg98@gmail.com";
+          
+          if (isAdmin || owner === req.user.email) {
+            addPathToTree(relativePath);
+          }
           getDirectories(fullPath);
         }
       });
@@ -4366,6 +4405,39 @@ app.get("/reset-password", (req, res) => {
   const token = req.query.token;
   if (!token) return res.status(400).send("Invalid or missing reset token.");
   
+  const dbData = readDb();
+  let isValid = false;
+  
+  for (const uid in dbData.users) {
+    const user = dbData.users[uid];
+    if (user.resetToken === token && Date.now() <= user.resetTokenExpiry) {
+      isValid = true;
+      break;
+    }
+  }
+
+  if (!isValid) {
+    return res.status(400).send(`
+      <!DOCTYPE html>
+      <html>
+      <head><title>Link Expired</title>
+      <style>
+        body { font-family: -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; background: #f8fafc; margin: 0; }
+        .card { background: white; padding: 40px; border-radius: 16px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); text-align: center; max-width: 400px; }
+        h2 { color: #dc2626; margin-top: 0; }
+        p { color: #64748b; }
+      </style>
+      </head>
+      <body>
+        <div class="card">
+          <h2>Link Expired</h2>
+          <p>This password reset link has already been used or has expired. Please request a new one.</p>
+        </div>
+      </body>
+      </html>
+    `);
+  }
+  
   const html = `
     <!DOCTYPE html>
     <html lang="en">
@@ -4783,12 +4855,14 @@ app.get("/admin/users/:uid", requireAuth, async (req, res) => {
 
 // PUT /admin/users/:uid — Update any user's profile or role
 app.put("/admin/users/:uid", requireAuth, async (req, res) => {
-  const { name, avatar, role, metadata } = req.body;
+  const { name, avatar, role, metadata, storageQuotaBytes } = req.body;
   const updates = {};
   if (name !== undefined) updates.name = name;
   if (avatar !== undefined) updates.avatar = avatar;
   if (role !== undefined) updates.role = role;
   if (metadata !== undefined) updates.metadata = metadata;
+  if (storageQuotaBytes !== undefined) updates.storageQuotaBytes = storageQuotaBytes;
+
 
   if (Object.keys(updates).length === 0) {
     return res.status(400).json({ error: "No fields to update provided." });
