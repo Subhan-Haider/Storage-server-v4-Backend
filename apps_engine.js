@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const admin = require('./firebase-admin');
+
 
 const isWindows = process.platform === 'win32';
 

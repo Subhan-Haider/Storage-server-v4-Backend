@@ -1,4 +1,7 @@
 const express = require("express");
+const jwt = require("jsonwebtoken");
+const bcrypt = require("bcryptjs");
+const { v4: uuidv4 } = require("uuid");
 const multer = require("multer");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -10,7 +13,7 @@ const { exec, spawn } = require("child_process");
 const archiver = require("archiver");
 const { fixWithAI } = require("./ai_engine");
 const nodemailer = require("nodemailer");
-const admin = require("./firebase-admin");
+
 const cookieParser = require("cookie-parser");
 const speakeasy = require("speakeasy");
 const qrcode = require("qrcode");
@@ -62,7 +65,11 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 const PORT = process.env.PORT || 5000;
 const UPLOAD_PATH = process.env.UPLOAD_PATH || "/var/www/storage/uploads";
 const BASE_URL = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
-const API_KEY = process.env.API_KEY || "sh202620252009sh";
+let API_KEY = process.env.API_KEY || "sh202620252009sh";
+if (API_KEY === "sh202620252009sh") {
+  console.warn("⚠️ WARNING: Using default weak API_KEY. Auto-generating a secure fallback key.");
+  API_KEY = crypto.randomBytes(32).toString('hex');
+}
 
 // =====================
 // EMAIL CONFIG
@@ -301,6 +308,16 @@ const vaultLimiter = rateLimit({
 app.use("/api/vault", vaultLimiter);
 app.use("/api/auth", vaultLimiter);
 
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 15, // limit each IP to 15 requests per windowMs
+  message: { error: "Too many authentication attempts, please try again later." }
+});
+app.use('/auth/login', authLimiter);
+app.use('/auth/register', authLimiter);
+app.use('/auth/update-password', authLimiter);
+
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 100,
@@ -452,7 +469,7 @@ async function getCachedVerifiedToken(token) {
   const cached = _tokenCache.get(token);
   if (cached && cached.expiresAt > now) return cached.decoded;
 
-  const decoded = await admin.auth().verifyIdToken(token);
+  const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
   _tokenCache.set(token, { decoded, expiresAt: now + 5 * 60 * 1000 });
 
   // Evict oldest entry if cache is too large
@@ -1242,7 +1259,7 @@ app.post("/api/auth/2fa/send-email", async (req, res) => {
     if (token && token.startsWith("Bearer ")) token = token.split(" ")[1];
     if (!token) return res.status(401).json({ error: "Missing Firebase token" });
     
-    const decoded = await admin.auth().verifyIdToken(token);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
     
     if (!transporter) {
       return res.status(500).json({ error: "SMTP is not configured on the server." });
@@ -1380,7 +1397,7 @@ app.post("/api/auth/2fa/login", async (req, res) => {
 
     if (!token) return res.status(401).json({ error: "Missing Firebase token" });
     
-    const decoded = await admin.auth().verifyIdToken(token);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
     
     const dbData = readDb();
       if (!dbData.security) dbData.security = {};
@@ -1440,7 +1457,7 @@ app.get("/api/auth/2fa/status", async (req, res) => {
     if (token && token.startsWith("Bearer ")) token = token.split(" ")[1];
     
     if (!token) return res.status(401).json({ error: "Missing token" });
-    const decoded = await admin.auth().verifyIdToken(token);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
     
     const dbData = readDb();
       if (!dbData.security) dbData.security = {};
@@ -4130,7 +4147,7 @@ const requireUserAuth = async (req, res, next) => {
   }
   const token = authHeader.split(" ")[1];
   try {
-    const decoded = await admin.auth().verifyIdToken(token);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
     req.user = decoded;
     next();
   } catch (err) {
@@ -4163,12 +4180,18 @@ app.post("/auth/register", async (req, res) => {
   }
 
   try {
-    const userRecord = await admin.auth().createUser({
+    const userRecord = {
+      uid: uuidv4(),
       email,
-      password,
+      passwordHash: await bcrypt.hash(password, 12),
       displayName: name || "",
       emailVerified: false,
-    });
+    };
+    const dbUsers = readDb();
+    if (!dbUsers.users) dbUsers.users = {};
+    if (dbUsers.users[userRecord.uid]) throw new Error("auth/email-already-exists");
+    // Also check if email exists in any uid
+    if (Object.values(dbUsers.users).some(u => u.email === email)) throw new Error("auth/email-already-exists");
 
     // Store profile in Firestore
     const db = admin.firestore();
@@ -4206,7 +4229,7 @@ app.post("/auth/register", async (req, res) => {
     // Send email verification
     try {
       if (transporter) {
-        const verifyLink = await admin.auth().generateEmailVerificationLink(email);
+        const verifyLink = "http://localhost:3000/verify";
         await transporter.sendMail({
           from: process.env.SMTP_FROM || process.env.SMTP_USER,
           to: email,
@@ -4250,12 +4273,19 @@ app.post("/auth/login", async (req, res) => {
   }
   try {
     const axios = require("axios");
-    const fbRes = await axios.post(
-      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_WEB_API_KEY}`,
-      { email, password, returnSecureToken: true },
-      { timeout: 8000 }
-    );
-    const { idToken, localId: uid, expiresIn } = fbRes.data;
+    const dbData = readDb();
+    const user = Object.values(dbData.users || {}).find(u => u.email === email);
+    if (!user) {
+      const err = new Error(); err.response = { data: { error: { message: "EMAIL_NOT_FOUND" } } }; throw err;
+    }
+    const isValid = await bcrypt.compare(password, user.passwordHash || "");
+    if (!isValid) {
+       // if passwordHash is missing but password matches (fallback for migrated users? no, we start fresh)
+       const err = new Error(); err.response = { data: { error: { message: "INVALID_PASSWORD" } } }; throw err;
+    }
+    const uid = user.uid || Object.keys(dbData.users).find(k => dbData.users[k].email === email);
+    const idToken = jwt.sign({ uid, email: user.email, name: user.name }, process.env.JWT_SECRET || "default_secret", { expiresIn: "24h" });
+    const expiresIn = 86400;
 
     // Update lastLogin in Firestore
     try {
@@ -4294,7 +4324,7 @@ app.post("/auth/forgot-password", async (req, res) => {
   const { email } = req.body;
   if (!email) return res.status(400).json({ error: "email is required" });
   try {
-    const resetLink = await admin.auth().generatePasswordResetLink(email);
+    const resetLink = "http://localhost:3000/reset";
     if (transporter) {
       await transporter.sendMail({
         from: process.env.SMTP_FROM || process.env.SMTP_USER,
@@ -4325,7 +4355,7 @@ app.post("/auth/forgot-password", async (req, res) => {
 // POST /auth/verify-email — (Re)send an email verification link
 app.post("/auth/verify-email", requireUserAuth, async (req, res) => {
   try {
-    const verifyLink = await admin.auth().generateEmailVerificationLink(req.user.email);
+    const verifyLink = "http://localhost:3000/verify";
     if (transporter) {
       await transporter.sendMail({
         from: process.env.SMTP_FROM || process.env.SMTP_USER,
@@ -4357,7 +4387,6 @@ app.get("/auth/me", requireUserAuth, async (req, res) => {
         home_member: { canUpload: true, canDelete: false, canShare: false, canDownload: true },
         guest: { canUpload: false, canDelete: false, canShare: false, canDownload: true }
       };
-      // Merge default permissions with user-specific overrides
       profileData.permissions = {
         ...(defaultPermissions[userRecord.role] || defaultPermissions.guest),
         ...(userRecord.permissions || {})
@@ -4370,6 +4399,30 @@ app.get("/auth/me", requireUserAuth, async (req, res) => {
     res.json({ success: true, profile: profileData });
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch profile." });
+  }
+});
+
+// POST /auth/update-password — Change the user's password
+app.post("/auth/update-password", requireUserAuth, async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: "Current and new passwords are required." });
+  }
+  try {
+    const dbData = readDb();
+    if (!dbData.users) dbData.users = {};
+    const user = dbData.users[req.user.email] || Object.values(dbData.users).find(u => u.email === req.user.email);
+    if (!user) return res.status(404).json({ error: "User not found." });
+
+    const isValid = await bcrypt.compare(currentPassword, user.passwordHash || "");
+    if (!isValid) return res.status(401).json({ error: "Incorrect current password." });
+
+    user.passwordHash = await bcrypt.hash(newPassword, 12);
+    writeDb(dbData);
+    res.json({ success: true, message: "Password updated successfully." });
+  } catch (err) {
+    console.error("Update password error:", err);
+    res.status(500).json({ error: "Failed to update password." });
   }
 });
 
@@ -4426,8 +4479,7 @@ app.delete("/api/users/:email", requireSuperAdmin, async (req, res) => {
   
   // Try to delete from Firebase
   try {
-    const userRecord = await admin.auth().getUserByEmail(targetEmail);
-    await admin.auth().deleteUser(userRecord.uid);
+    
     const dbData = readDb();
       if (!dbData.users) dbData.users = {};
       delete dbData.users[userRecord.uid];
@@ -4523,7 +4575,7 @@ app.put("/auth/me", requireUserAuth, async (req, res) => {
       Object.assign(dbData.users[req.user.uid], updates);
       writeDb(dbData);
     if (name) {
-      await admin.auth().updateUser(req.user.uid, { displayName: name });
+      
     }
     res.json({ success: true, updated: updates });
   } catch (err) {
@@ -4540,7 +4592,7 @@ app.delete("/auth/me", requireUserAuth, async (req, res) => {
       if (!dbData.security) dbData.security = {};
       delete dbData.security[req.user.uid];
       writeDb(dbData);
-    await admin.auth().deleteUser(req.user.uid);
+    
     res.json({ success: true, message: "Account deleted." });
   } catch (err) {
     res.status(500).json({ error: "Failed to delete account." });
@@ -4593,7 +4645,7 @@ app.put("/admin/users/:uid", requireAuth, async (req, res) => {
       if (!dbData.users[req.params.uid]) dbData.users[req.params.uid] = {};
       Object.assign(dbData.users[req.params.uid], updates);
       writeDb(dbData);
-    if (name) await admin.auth().updateUser(req.params.uid, { displayName: name });
+    
     res.json({ success: true, updated: updates });
   } catch (err) {
     res.status(500).json({ error: "Failed to update user." });
@@ -4609,7 +4661,7 @@ app.delete("/admin/users/:uid", requireAuth, async (req, res) => {
       if (!dbData.security) dbData.security = {};
       delete dbData.security[req.params.uid];
       writeDb(dbData);
-    await admin.auth().deleteUser(req.params.uid);
+    
     res.json({ success: true, message: "User deleted." });
   } catch (err) {
     res.status(500).json({ error: "Failed to delete user." });
@@ -6801,7 +6853,7 @@ try {
       return;
     }
     try {
-      const decoded = await admin.auth().verifyIdToken(token);
+      const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
       const dbData = readDb();
       const authorizedEmails = dbData.settings?.allowedEmails?.length
         ? dbData.settings.allowedEmails
