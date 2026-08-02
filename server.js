@@ -228,17 +228,41 @@ app.use((req, res, next) => {
               <style>
                 body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; padding: 2rem; max-width: 800px; margin: 0 auto; color: #333; }
                 h1, h2, h3, h4, h5, h6 { margin-top: 1.5em; margin-bottom: 0.5em; }
-                pre { background: #f6f8fa; padding: 16px; overflow: auto; border-radius: 6px; }
+                pre { background: #f6f8fa; padding: 16px; overflow: auto; border-radius: 6px; position: relative; }
                 code { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace; background: #f6f8fa; padding: 0.2em 0.4em; border-radius: 3px; font-size: 85%; }
                 pre code { background: transparent; padding: 0; }
                 a { color: #0969da; text-decoration: none; }
                 a:hover { text-decoration: underline; }
                 img { max-width: 100%; box-sizing: content-box; background-color: #fff; }
                 blockquote { padding: 0 1em; color: #57606a; border-left: .25em solid #d0d7de; margin: 0; }
+                table { border-spacing: 0; border-collapse: collapse; margin-top: 0; margin-bottom: 16px; }
+                table th, table td { padding: 6px 13px; border: 1px solid #d0d7de; }
+                table tr { background-color: #fff; border-top: 1px solid #hsla(210,18%,87%,1); }
+                table tr:nth-child(2n) { background-color: #f6f8fa; }
+                .copy-btn { position: absolute; top: 8px; right: 8px; padding: 4px 8px; font-size: 12px; font-family: inherit; color: #57606a; background: #ffffff; border: 1px solid #d0d7de; border-radius: 4px; cursor: pointer; opacity: 0; transition: opacity 0.2s; }
+                pre:hover .copy-btn { opacity: 1; }
+                .copy-btn:hover { background: #f3f4f6; }
+                .copy-btn:active { background: #e5e7eb; }
               </style>
             </head>
             <body>
               ${htmlContent}
+              <script>
+                document.querySelectorAll('pre').forEach(pre => {
+                  const button = document.createElement('button');
+                  button.className = 'copy-btn';
+                  button.innerText = 'Copy';
+                  button.onclick = () => {
+                    const code = pre.querySelector('code');
+                    const text = code ? code.innerText : pre.innerText;
+                    navigator.clipboard.writeText(text).then(() => {
+                      button.innerText = 'Copied!';
+                      setTimeout(() => button.innerText = 'Copy', 2000);
+                    });
+                  };
+                  pre.appendChild(button);
+                });
+              </script>
             </body>
             </html>
           `);
