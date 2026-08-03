@@ -4399,8 +4399,11 @@ app.post("/auth/login", async (req, res) => {
     res.json({ success: true, token: idToken, expiresIn, uid, profile });
   } catch (err) {
     const code = err?.response?.data?.error?.message;
-    if (code === "EMAIL_NOT_FOUND" || code === "INVALID_PASSWORD" || code === "INVALID_LOGIN_CREDENTIALS") {
-      return res.status(401).json({ error: "Invalid email or password." });
+    if (code === "INVALID_PASSWORD") {
+      return res.status(401).json({ error: "Wrong password." });
+    }
+    if (code === "EMAIL_NOT_FOUND" || code === "INVALID_LOGIN_CREDENTIALS") {
+      return res.status(401).json({ error: "Email not found." });
     }
     if (code === "TOO_MANY_ATTEMPTS_TRY_LATER") {
       return res.status(429).json({ error: "Too many failed attempts. Please try again later." });
