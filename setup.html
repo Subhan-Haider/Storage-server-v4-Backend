@@ -74,8 +74,10 @@
             tokenKey = inputEl.value;
             
             const btn = document.getElementById('loginBtn');
-            btn.innerText = "Processing...";
-            btn.disabled = true;
+            if (btn) {
+                btn.innerText = "Processing...";
+                btn.disabled = true;
+            }
             
             fetchOrigins();
         }
@@ -87,8 +89,10 @@
                 });
                 
                 const btn = document.getElementById('loginBtn');
-                btn.innerText = "Login";
-                btn.disabled = false;
+                if (btn) {
+                    btn.innerText = "Login";
+                    btn.disabled = false;
+                }
                 
                 if (res.status === 401) {
                     showAlert('Wrong Password!', true);
@@ -137,7 +141,7 @@
             try {
                 const res = await fetch('/admin/settings/origins', {
                     method: 'POST',
-                    headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
+                    headers: { 'x-api-key': tokenKey, 'Content-Type': 'application/json' },
                     body: JSON.stringify({ origin })
                 });
                 const data = await res.json();
@@ -154,7 +158,7 @@
             try {
                 const res = await fetch('/admin/settings/origins', {
                     method: 'DELETE',
-                    headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
+                    headers: { 'x-api-key': tokenKey, 'Content-Type': 'application/json' },
                     body: JSON.stringify({ origin })
                 });
                 const data = await res.json();
