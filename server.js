@@ -55,6 +55,7 @@ app.use(helmet({
       fontSrc: ["'self'", "https://fonts.gstatic.com", "https://cdnjs.cloudflare.com"],
       connectSrc: ["'self'", "https:", "http:"],
       frameSrc: ["'self'", "https:", "http:"],
+      frameAncestors: ["*"],
     }
   }
 }));
