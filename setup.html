@@ -34,17 +34,17 @@
         <div id="step1">
             <div class="form-group">
                 <label>Admin API Key</label>
-                <input type="password" id="apiKey" placeholder="Enter backend API_KEY" onkeypress="if(event.key === 'Enter') login()">
+                <input type="password" id="apiKey" placeholder="Enter backend API_KEY">
             </div>
-            <button id="loginBtn" onclick="login()">Login</button>
+            <button id="loginBtn">Login</button>
         </div>
 
         <div id="step2">
             <div class="form-group">
                 <label>Add Authorized Frontend URL</label>
-                <input type="text" id="newOrigin" placeholder="e.g. https://storage.lootops.me" onkeypress="if(event.key === 'Enter') addOrigin()">
+                <input type="text" id="newOrigin" placeholder="e.g. https://storage.lootops.me">
             </div>
-            <button id="addBtn" onclick="addOrigin()">Add URL</button>
+            <button id="addBtn">Add URL</button>
 
             <div class="origins-list" id="originsList">
                 <label>Currently Authorized URLs:</label>
@@ -59,6 +59,12 @@
         if (tokenKey) {
             fetchOrigins();
         }
+
+        // Attach event listeners safely for CSP compliance
+        document.getElementById('loginBtn').addEventListener('click', login);
+        document.getElementById('apiKey').addEventListener('keypress', (e) => { if(e.key === 'Enter') login(); });
+        document.getElementById('addBtn').addEventListener('click', addOrigin);
+        document.getElementById('newOrigin').addEventListener('keypress', (e) => { if(e.key === 'Enter') addOrigin(); });
 
         function showAlert(msg, isError = false) {
             const box = document.getElementById('alertBox');
@@ -127,10 +133,16 @@
             origins.forEach(origin => {
                 const div = document.createElement('div');
                 div.className = 'origin-item';
-                div.innerHTML = `
-                    <span>${origin}</span>
-                    <button onclick="removeOrigin('${origin}')">Remove</button>
-                `;
+                
+                const span = document.createElement('span');
+                span.textContent = origin;
+                
+                const btn = document.createElement('button');
+                btn.textContent = 'Remove';
+                btn.addEventListener('click', () => removeOrigin(origin));
+                
+                div.appendChild(span);
+                div.appendChild(btn);
                 container.appendChild(div);
             });
         }
