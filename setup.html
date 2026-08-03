@@ -34,17 +34,17 @@
         <div id="step1">
             <div class="form-group">
                 <label>Admin API Key</label>
-                <input type="password" id="apiKey" placeholder="Enter backend API_KEY">
+                <input type="password" id="apiKey" placeholder="Enter backend API_KEY" onkeypress="if(event.key === 'Enter') login()">
             </div>
-            <button onclick="login()">Login</button>
+            <button id="loginBtn" onclick="login()">Login</button>
         </div>
 
         <div id="step2">
             <div class="form-group">
                 <label>Add Authorized Frontend URL</label>
-                <input type="text" id="newOrigin" placeholder="e.g. https://storage.lootops.me">
+                <input type="text" id="newOrigin" placeholder="e.g. https://storage.lootops.me" onkeypress="if(event.key === 'Enter') addOrigin()">
             </div>
-            <button onclick="addOrigin()">Add URL</button>
+            <button id="addBtn" onclick="addOrigin()">Add URL</button>
 
             <div class="origins-list" id="originsList">
                 <label>Currently Authorized URLs:</label>
@@ -72,6 +72,11 @@
             const inputEl = document.getElementById('apiKey');
             if (!inputEl) return alert("Input not found!");
             tokenKey = inputEl.value;
+            
+            const btn = document.getElementById('loginBtn');
+            btn.innerText = "Processing...";
+            btn.disabled = true;
+            
             fetchOrigins();
         }
 
@@ -80,8 +85,13 @@
                 const res = await fetch('/admin/settings', {
                     headers: { 'x-api-key': tokenKey }
                 });
+                
+                const btn = document.getElementById('loginBtn');
+                btn.innerText = "Login";
+                btn.disabled = false;
+                
                 if (res.status === 401) {
-                    showAlert('Invalid API Key', true);
+                    showAlert('Wrong Password!', true);
                     tokenKey = '';
                     localStorage.removeItem('backend_setup_api_key');
                     document.getElementById('step1').style.display = 'block';
@@ -94,6 +104,11 @@
                 document.getElementById('step2').style.display = 'block';
                 renderOrigins(data.allowedOrigins || []);
             } catch (err) {
+                const btn = document.getElementById('loginBtn');
+                if (btn) {
+                    btn.innerText = "Login";
+                    btn.disabled = false;
+                }
                 console.error(err);
                 showAlert('Failed to connect to backend: ' + err.message, true);
             }
