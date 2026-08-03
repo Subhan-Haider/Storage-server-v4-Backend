@@ -4667,6 +4667,8 @@ app.get("/auth/me", requireUserAuth, async (req, res) => {
     // Inject true RBAC role and permissions from db.json into the profile response
     if (userRecord) {
       profileData.role = userRecord.role;
+      profileData.storageQuotaBytes = userRecord.storageQuotaBytes; // Personal quota
+      
       const defaultPermissions = {
         super_admin: { canUpload: true, canDelete: true, canShare: true, canDownload: true },
         admin: { canUpload: true, canDelete: true, canShare: true, canDownload: true },
@@ -4677,9 +4679,18 @@ app.get("/auth/me", requireUserAuth, async (req, res) => {
         ...(defaultPermissions[userRecord.role] || defaultPermissions.guest),
         ...(userRecord.permissions || {})
       };
+
+      // Calculate used storage for this user
+      let used = 0;
+      Object.values(dbData.files || {}).forEach(f => {
+        if (f.owner === req.user.email) used += (f.size || 0);
+      });
+      profileData.usedStorageBytes = used;
+      
     } else {
       profileData.role = "user";
       profileData.permissions = { canUpload: false, canDelete: false, canShare: false, canDownload: true };
+      profileData.usedStorageBytes = 0;
     }
 
     res.json({ success: true, profile: profileData });
