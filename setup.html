@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Backend Setup - Authorized Origins</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #f8fafc; margin: 0; padding: 40px 20px; color: #334155; }
+        .container { max-width: 500px; margin: 0 auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
+        h1 { margin-top: 0; font-size: 24px; color: #0f172a; }
+        p { color: #64748b; font-size: 14px; margin-bottom: 20px; line-height: 1.5; }
+        .form-group { margin-bottom: 20px; }
+        label { display: block; font-weight: 600; margin-bottom: 8px; font-size: 14px; }
+        input[type="text"], input[type="password"] { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-size: 14px; }
+        button { background: #4f46e5; color: white; border: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; width: 100%; font-size: 14px; }
+        button:hover { background: #4338ca; }
+        .origins-list { margin-top: 20px; border-top: 1px solid #e2e8f0; padding-top: 20px; }
+        .origin-item { display: flex; justify-content: space-between; align-items: center; padding: 10px; background: #f1f5f9; border-radius: 6px; margin-bottom: 10px; }
+        .origin-item button { background: #ef4444; width: auto; padding: 6px 12px; font-size: 12px; }
+        .origin-item button:hover { background: #dc2626; }
+        .alert { padding: 10px; border-radius: 6px; margin-bottom: 20px; display: none; font-size: 14px; }
+        .alert.success { background: #dcfce7; color: #166534; display: block; }
+        .alert.error { background: #fee2e2; color: #991b1b; display: block; }
+        #step2 { display: none; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Backend Setup</h1>
+        <p>Configure which frontend URLs are allowed to connect to this backend.</p>
+
+        <div id="alertBox" class="alert"></div>
+
+        <div id="step1">
+            <div class="form-group">
+                <label>Admin API Key</label>
+                <input type="password" id="apiKey" placeholder="Enter backend API_KEY">
+            </div>
+            <button onclick="login()">Login</button>
+        </div>
+
+        <div id="step2">
+            <div class="form-group">
+                <label>Add Authorized Frontend URL</label>
+                <input type="text" id="newOrigin" placeholder="e.g. https://storage.lootops.me">
+            </div>
+            <button onclick="addOrigin()">Add URL</button>
+
+            <div class="origins-list" id="originsList">
+                <label>Currently Authorized URLs:</label>
+                <div id="originsContainer"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let apiKey = localStorage.getItem('backend_setup_api_key') || '';
+        
+        if (apiKey) {
+            fetchOrigins();
+        }
+
+        function showAlert(msg, isError = false) {
+            const box = document.getElementById('alertBox');
+            box.textContent = msg;
+            box.className = `alert ${isError ? 'error' : 'success'}`;
+            setTimeout(() => { box.style.display = 'none'; }, 3000);
+            box.style.display = 'block';
+        }
+
+        function login() {
+            apiKey = document.getElementById('apiKey').value;
+            fetchOrigins();
+        }
+
+        async function fetchOrigins() {
+            try {
+                const res = await fetch('/admin/settings', {
+                    headers: { 'x-api-key': apiKey }
+                });
+                if (res.status === 401) {
+                    showAlert('Invalid API Key', true);
+                    apiKey = '';
+                    localStorage.removeItem('backend_setup_api_key');
+                    document.getElementById('step1').style.display = 'block';
+                    document.getElementById('step2').style.display = 'none';
+                    return;
+                }
+                const data = await res.json();
+                localStorage.setItem('backend_setup_api_key', apiKey);
+                document.getElementById('step1').style.display = 'none';
+                document.getElementById('step2').style.display = 'block';
+                renderOrigins(data.allowedOrigins || []);
+            } catch (err) {
+                showAlert('Failed to connect to backend', true);
+            }
+        }
+
+        function renderOrigins(origins) {
+            const container = document.getElementById('originsContainer');
+            container.innerHTML = '';
+            if (origins.length === 0) {
+                container.innerHTML = '<p style="margin-top:10px;">No URLs configured. All connections are currently allowed.</p>';
+            }
+            origins.forEach(origin => {
+                const div = document.createElement('div');
+                div.className = 'origin-item';
+                div.innerHTML = `
+                    <span>${origin}</span>
+                    <button onclick="removeOrigin('${origin}')">Remove</button>
+                `;
+                container.appendChild(div);
+            });
+        }
+
+        async function addOrigin() {
+            const origin = document.getElementById('newOrigin').value.trim();
+            if (!origin) return;
+            try {
+                const res = await fetch('/admin/settings/origins', {
+                    method: 'POST',
+                    headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ origin })
+                });
+                const data = await res.json();
+                if (data.error) throw new Error(data.error);
+                showAlert('URL Added successfully!');
+                document.getElementById('newOrigin').value = '';
+                renderOrigins(data.allowedOrigins);
+            } catch (err) {
+                showAlert(err.message, true);
+            }
+        }
+
+        async function removeOrigin(origin) {
+            try {
+                const res = await fetch('/admin/settings/origins', {
+                    method: 'DELETE',
+                    headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ origin })
+                });
+                const data = await res.json();
+                if (data.error) throw new Error(data.error);
+                showAlert('URL Removed');
+                renderOrigins(data.allowedOrigins);
+            } catch (err) {
+                showAlert(err.message, true);
+            }
+        }
+    </script>
+</body>
+</html>

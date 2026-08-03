@@ -61,10 +61,33 @@ app.use(helmet({
 
 let dynamicOrigins = []; // Loaded later from db.json
 
-// Allow ALL origins — no domain restriction
+// Dynamic CORS configuration
 app.use(cors({
-  origin: true,
-  credentials: true
+  origin: function (origin, callback) {
+    // Allow non-browser clients (like Postman or curl)
+    if (!origin) return callback(null, true); 
+    
+    // If no origins are configured, allow all for backward compatibility
+    if (!dynamicOrigins || dynamicOrigins.length === 0) return callback(null, true); 
+    
+    // Always allow localhost for local development
+    if (origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1")) {
+      return callback(null, true);
+    }
+    
+    // Check against dynamicOrigins (ignoring trailing slashes)
+    const normalizedOrigin = origin.replace(/\/$/, "");
+    const allowed = dynamicOrigins.some(o => o.replace(/\/$/, "") === normalizedOrigin);
+    
+    if (allowed) {
+      return callback(null, true);
+    }
+    
+    callback(new Error('Not allowed by CORS'));
+  },
+  credentials: true,
+  methods: ["GET", "POST", "DELETE", "PUT", "PATCH"],
+  allowedHeaders: ["Content-Type", "x-api-key", "Authorization", "x-mfa-token"]
 }));
 
 app.use(express.json({ limit: '50mb' }));
@@ -299,15 +322,7 @@ app.use((req, res, next) => {
 // Required for express-rate-limit to work behind a reverse proxy
 app.set("trust proxy", 1);
 
-app.use(cors({
-  origin: true,
-  credentials: true,
-  methods: ["GET", "POST", "DELETE", "PUT", "PATCH"],
-  allowedHeaders: ["Content-Type", "x-api-key", "Authorization", "x-mfa-token"]
-}));
-
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+// (Duplicate CORS and body-parser middleware removed from here)
 
 // RATE LIMITER (Uploads & Admin actions)
 const vaultLimiter = rateLimit({
@@ -7063,6 +7078,13 @@ app.get("/api/vault/file-serve/:name", (req, res) => {
 // =====================
 const lfsRouter = createLfsRouter(UPLOAD_PATH, API_KEY, BASE_URL);
 app.use('/lfs', lfsRouter);
+
+// =====================
+// BACKEND SETUP UI
+// =====================
+app.get("/setup", (req, res) => {
+  res.sendFile(path.join(__dirname, "setup.html"));
+});
 
 // =====================
 // START SERVER
