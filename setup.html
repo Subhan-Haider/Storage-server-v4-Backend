@@ -54,9 +54,9 @@
     </div>
 
     <script>
-        let apiKey = localStorage.getItem('backend_setup_api_key') || '';
+        let tokenKey = localStorage.getItem('backend_setup_api_key') || '';
         
-        if (apiKey) {
+        if (tokenKey) {
             fetchOrigins();
         }
 
@@ -69,30 +69,33 @@
         }
 
         function login() {
-            apiKey = document.getElementById('apiKey').value;
+            const inputEl = document.getElementById('apiKey');
+            if (!inputEl) return alert("Input not found!");
+            tokenKey = inputEl.value;
             fetchOrigins();
         }
 
         async function fetchOrigins() {
             try {
                 const res = await fetch('/admin/settings', {
-                    headers: { 'x-api-key': apiKey }
+                    headers: { 'x-api-key': tokenKey }
                 });
                 if (res.status === 401) {
                     showAlert('Invalid API Key', true);
-                    apiKey = '';
+                    tokenKey = '';
                     localStorage.removeItem('backend_setup_api_key');
                     document.getElementById('step1').style.display = 'block';
                     document.getElementById('step2').style.display = 'none';
                     return;
                 }
                 const data = await res.json();
-                localStorage.setItem('backend_setup_api_key', apiKey);
+                localStorage.setItem('backend_setup_api_key', tokenKey);
                 document.getElementById('step1').style.display = 'none';
                 document.getElementById('step2').style.display = 'block';
                 renderOrigins(data.allowedOrigins || []);
             } catch (err) {
-                showAlert('Failed to connect to backend', true);
+                console.error(err);
+                showAlert('Failed to connect to backend: ' + err.message, true);
             }
         }
 
