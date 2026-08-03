@@ -1720,6 +1720,8 @@ app.post("/upload", apiLimiter, requireUploadAuth, requirePermission("canUpload"
     if (isImage && sharp) {
       const processed = await processImageUpload(req.file.path, req.file.filename, folderName);
       if (processed) {
+        // Remove the original multer-saved file now that WebP is created (avoids duplicate cache entries)
+        try { if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch (e) {}
         finalFilename = processed.name;
         hasThumb = true;
       }
@@ -1791,6 +1793,41 @@ app.post("/upload", apiLimiter, requireUploadAuth, requirePermission("canUpload"
       faceIds: []
     };
     writeDb(db);
+
+    // Immediately add the new file to fileCache so it shows on the Files page without
+    // waiting for the async rebuildFileCache() triggered by writeDb to complete.
+    const ext = path.extname(finalFilename).toLowerCase();
+    let immediateType = "unknown";
+    if ([".jpg",".jpeg",".png",".gif",".webp",".svg",".ico",".bmp",".tiff"].includes(ext)) immediateType = "image";
+    else if ([".mp4",".webm",".mov",".avi",".mkv"].includes(ext)) immediateType = "video";
+    else if ([".mp3",".wav",".ogg",".flac",".aac",".m4a"].includes(ext)) immediateType = "audio";
+    else if ([".pdf"].includes(ext)) immediateType = "pdf";
+    else if ([".html",".htm"].includes(ext)) immediateType = "html";
+    else if ([".zip",".tar",".gz",".rar",".7z"].includes(ext)) immediateType = "archive";
+    else if ([".apk",".aab",".exe",".msi",".dmg",".pkg",".deb",".rpm",".ipa",".appx",".appxbundle",".msix"].includes(ext)) immediateType = "installer";
+    else if ([".txt",".md",".css",".js",".ts",".jsx",".tsx",".py",".json",".xml",".csv",".yaml",".yml",".sh",".bash",".php",".rb",".java",".c",".cpp",".h",".cs",".go",".rs",".sql",".graphql",".env",".toml",".ini",".cfg",".log",".spec"].includes(ext)) immediateType = "code";
+    const customBaseUrl = db.settings?.customBaseUrl || "";
+    const immediateEntry = {
+      name: finalFilename,
+      folder: folderName,
+      url: customBaseUrl ? `${customBaseUrl}/file-serve/${folderName}/${finalFilename}` : `/file-serve/${folderName}/${finalFilename}`,
+      thumbnailUrl: hasThumb ? (customBaseUrl ? `${customBaseUrl}/thumbnails/${finalFilename}-thumb.webp` : `/thumbnails/${finalFilename}-thumb.webp`) : null,
+      size: fileSize,
+      type: immediateType,
+      createdAt: new Date(),
+      isPublic: !isPrivate,
+      downloads: 0,
+      pinned: false,
+      expiresAt: null,
+      hash: fileHash,
+      tags: [],
+      note: "",
+      exif: exifData,
+      faceIds: [],
+      owner: req.user.email
+    };
+    // Prepend to fileCache so the newest file is first (matches sort order)
+    fileCache = [immediateEntry, ...fileCache.filter(f => !(f.folder === folderName && f.name === finalFilename))];
 
     logEvent("FILE_UPLOAD", { folder: folderName, name: finalFilename, size: fileSize, sha256: fileHash });
 
