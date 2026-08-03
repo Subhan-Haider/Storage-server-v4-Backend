@@ -4228,6 +4228,10 @@ const requireUserAuth = async (req, res, next) => {
   const token = authHeader.split(" ")[1];
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
+    const dbData = readDb();
+    if (dbData.users && dbData.users[decoded.email] && dbData.users[decoded.email].suspended) {
+      return res.status(403).json({ error: "Your account has been suspended." });
+    }
     req.user = decoded;
     next();
   } catch (err) {
@@ -4362,6 +4366,10 @@ app.post("/auth/login", async (req, res) => {
     if (user.lockedUntil && Date.now() < user.lockedUntil) {
       const remainingMinutes = Math.ceil((user.lockedUntil - Date.now()) / 60000);
       return res.status(403).json({ error: `Account locked due to too many failed attempts. Try again in ${remainingMinutes} minutes.` });
+    }
+    
+    if (user.suspended) {
+      return res.status(403).json({ error: "Your account has been suspended. Please contact the administrator." });
     }
 
     const isValid = await bcrypt.compare(password, user.passwordHash || "");
@@ -4843,6 +4851,67 @@ app.put("/api/users/:email/permissions", requireSuperAdmin, (req, res) => {
   logEvent("USER_PERMISSIONS_CHANGED", { targetEmail, newPermissions: permissions, by: req.user.email });
   
   res.json({ success: true, permissions: dbData.users[targetEmail].permissions });
+});
+
+app.put("/api/users/:email/suspend", requireAdmin, (req, res) => {
+  const targetEmail = req.params.email;
+  const { suspended } = req.body;
+  
+  if (targetEmail === "setupg98@gmail.com") {
+    return res.status(403).json({ error: "Cannot suspend the primary owner." });
+  }
+  
+  const dbData = readDb();
+  if (!dbData.users[targetEmail]) {
+    return res.status(404).json({ error: "User not found." });
+  }
+  
+  dbData.users[targetEmail].suspended = !!suspended;
+  writeDb(dbData);
+  logEvent("USER_SUSPENDED_TOGGLE", { targetEmail, suspended, by: req.user.email });
+  
+  res.json({ success: true, suspended: dbData.users[targetEmail].suspended });
+});
+
+app.post("/api/users/:email/reset-password", requireAdmin, async (req, res) => {
+  const targetEmail = req.params.email;
+  const dbData = readDb();
+  const user = dbData.users[targetEmail];
+  
+  if (!user) {
+    return res.status(404).json({ error: "User not found." });
+  }
+  
+  try {
+    const token = crypto.randomBytes(32).toString("hex");
+    user.resetToken = token;
+    user.resetTokenExpiry = Date.now() + 3600000; // 1 hour
+    writeDb(dbData);
+    
+    if (transporter) {
+      const resetLink = `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/reset-password?token=${token}`;
+      await transporter.sendMail({
+        from: process.env.SMTP_FROM || process.env.SMTP_USER,
+        to: targetEmail,
+        subject: "Reset your password",
+        html: `
+          <div style="font-family:sans-serif;padding:40px 20px;background:#f8fafc;text-align:center;">
+            <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;padding:40px;">
+              <h2 style="color:#ef4444;margin-top:0;">Reset Your Password</h2>
+              <p style="color:#64748b;">An administrator has requested a password reset for your account. Click the button below to choose a new one.</p>
+              <a href="${resetLink}" style="display:inline-block;background:#ef4444;color:#fff;padding:14px 28px;border-radius:8px;text-decoration:none;font-weight:600;margin-top:16px;">Reset Password</a>
+            </div>
+          </div>
+        `,
+      });
+    }
+    
+    logEvent("ADMIN_SENT_PASSWORD_RESET", { targetEmail, by: req.user.email });
+    res.json({ success: true, message: "Password reset email sent." });
+  } catch (err) {
+    console.error("Admin Reset password error:", err);
+    res.status(500).json({ error: "Failed to send password reset email." });
+  }
 });
 
 app.delete("/api/invites/:token", requireAdmin, (req, res) => {
