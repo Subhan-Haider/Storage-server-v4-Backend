@@ -4661,7 +4661,7 @@ app.get("/auth/me", requireUserAuth, async (req, res) => {
   try {
     const dbData = readDb();
       if (!dbData.users) dbData.users = {};
-      let profileData = dbData.users[req.user.uid] || { email: req.user.email, name: req.user.name || "" };
+      let profileData = dbData.users[req.user.email] || { email: req.user.email, name: req.user.name || "" };
     const userRecord = dbData.users[req.user.email];
     
     // Inject true RBAC role and permissions from db.json into the profile response
@@ -4872,8 +4872,8 @@ app.put("/auth/me", requireUserAuth, async (req, res) => {
   try {
     const dbData = readDb();
       if (!dbData.users) dbData.users = {};
-      if (!dbData.users[req.user.uid]) dbData.users[req.user.uid] = {};
-      Object.assign(dbData.users[req.user.uid], updates);
+      if (!dbData.users[req.user.email]) dbData.users[req.user.email] = {};
+      Object.assign(dbData.users[req.user.email], updates);
       writeDb(dbData);
     if (name) {
       
