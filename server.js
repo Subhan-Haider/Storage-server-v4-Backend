@@ -522,6 +522,7 @@ const requireAuth = async (req, res, next) => {
   const apiKey = req.headers["x-api-key"] || req.query.api_key;
   if (apiKey && apiKey === API_KEY) {
     req.user = { email: "api-key-user@system", uid: "api-key-access", role: "admin" };
+    req.userRole = "admin";
     return next();
   }
 
@@ -554,6 +555,7 @@ const requireAuth = async (req, res, next) => {
 
     req.userRole = userRecord.role;
     req.user = decoded;
+    req.user.role = userRecord.role;
 
     // --- 2FA ENFORCEMENT ---
     // Fix #2: Reuse dbData from above instead of calling readDb() again
@@ -1662,7 +1664,8 @@ app.post("/admin/generate-thumbnails", requireAuth, async (req, res) => {
 const requireUploadAuth = async (req, res, next) => {
   const providedKey = req.query.api_key || req.headers["x-api-key"];
   if (providedKey && providedKey === API_KEY) {
-    req.user = { uid: "api-key-user", email: "api@system", isApiKey: true };
+    req.user = { uid: "api-key-user", email: "api-key-user@system", isApiKey: true, role: "admin" };
+    req.userRole = "admin";
     return next();
   }
   return requireAuth(req, res, next);
