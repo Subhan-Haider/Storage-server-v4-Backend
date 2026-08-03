@@ -75,6 +75,14 @@ app.use(cors({
       return callback(null, true);
     }
     
+    // Always allow the backend's own domain (so the setup UI works!)
+    try {
+        const baseUrl = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
+        if (origin === baseUrl || origin.endsWith("lootops.me")) {
+            return callback(null, true);
+        }
+    } catch(e) {}
+    
     // Check against dynamicOrigins (ignoring trailing slashes)
     const normalizedOrigin = origin.replace(/\/$/, "");
     const allowed = dynamicOrigins.some(o => o.replace(/\/$/, "") === normalizedOrigin);
