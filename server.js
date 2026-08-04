@@ -71,8 +71,8 @@ app.use(cors({
     // If no origins are configured, allow all for backward compatibility
     if (!dynamicOrigins || dynamicOrigins.length === 0) return callback(null, true); 
     
-    // Always allow localhost for local development
-    if (origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1")) {
+    // Always allow localhost, file://, and 'null' origins for local development/extensions
+    if (origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1") || origin === "null" || origin.startsWith("file://") || origin.startsWith("chrome-extension://")) {
       return callback(null, true);
     }
     
@@ -92,6 +92,7 @@ app.use(cors({
       return callback(null, true);
     }
     
+    console.error('CORS Error: Origin not allowed:', origin);
     callback(new Error('Not allowed by CORS'));
   },
   credentials: true,
