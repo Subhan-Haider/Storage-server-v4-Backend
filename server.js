@@ -63,41 +63,51 @@ app.use(helmet({
 let dynamicOrigins = []; // Loaded later from db.json
 
 // Dynamic CORS configuration
-app.use(cors({
-  origin: function (origin, callback) {
-    // Allow non-browser clients (like Postman or curl)
-    if (!origin) return callback(null, true); 
-    
-    // If no origins are configured, allow all for backward compatibility
-    if (!dynamicOrigins || dynamicOrigins.length === 0) return callback(null, true); 
-    
-    // Always allow localhost, file://, and 'null' origins for local development/extensions
-    if (origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1") || origin === "null" || origin.startsWith("file://") || origin.startsWith("chrome-extension://")) {
-      return callback(null, true);
-    }
-    
-    // Always allow the backend's own domain (so the setup UI works!)
-    try {
-        const baseUrl = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
-        if (origin === baseUrl || origin.endsWith("lootops.me")) {
-            return callback(null, true);
-        }
-    } catch(e) {}
-    
-    // Check against dynamicOrigins (ignoring trailing slashes)
-    const normalizedOrigin = origin.replace(/\/$/, "");
-    const allowed = dynamicOrigins.some(o => o.replace(/\/$/, "") === normalizedOrigin);
-    
-    if (allowed) {
-      return callback(null, true);
-    }
-    
-    console.error('CORS Error: Origin not allowed:', origin);
-    callback(new Error('Not allowed by CORS'));
-  },
-  credentials: true,
-  methods: ["GET", "POST", "DELETE", "PUT", "PATCH"],
-  allowedHeaders: ["Content-Type", "x-api-key", "Authorization", "x-mfa-token"]
+app.use(cors((req, callback) => {
+  // Allow all origins for form submissions
+  if (req.path && req.path.startsWith('/api/forms/submit')) {
+    return callback(null, {
+      origin: true,
+      credentials: true,
+      methods: ["GET", "POST", "DELETE", "PUT", "PATCH"],
+      allowedHeaders: ["Content-Type", "x-api-key", "Authorization", "x-mfa-token"]
+    });
+  }
+
+  // Standard CORS for everything else
+  callback(null, {
+    origin: function (origin, cb) {
+      if (!origin) return cb(null, true); 
+      if (!dynamicOrigins || dynamicOrigins.length === 0) return cb(null, true); 
+      
+      // Always allow localhost, file://, and 'null' origins for local development/extensions
+      if (origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1") || origin === "null" || origin.startsWith("file://") || origin.startsWith("chrome-extension://")) {
+        return cb(null, true);
+      }
+      
+      // Always allow the backend's own domain (so the setup UI works!)
+      try {
+          const baseUrl = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
+          if (origin === baseUrl || origin.endsWith("lootops.me")) {
+              return cb(null, true);
+          }
+      } catch(e) {}
+      
+      // Check against dynamicOrigins (ignoring trailing slashes)
+      const normalizedOrigin = origin.replace(/\/$/, "");
+      const allowed = dynamicOrigins.some(o => o.replace(/\/$/, "") === normalizedOrigin);
+      
+      if (allowed) {
+        return cb(null, true);
+      }
+      
+      console.error('CORS Error: Origin not allowed:', origin, 'for path:', req.path);
+      cb(new Error('Not allowed by CORS'));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "DELETE", "PUT", "PATCH"],
+    allowedHeaders: ["Content-Type", "x-api-key", "Authorization", "x-mfa-token"]
+  });
 }));
 
 app.use(express.json({ limit: '50mb' }));
