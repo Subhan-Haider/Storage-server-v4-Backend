@@ -7060,8 +7060,9 @@ app.post("/api/vault/disable", requireAuth, (req, res) => {
 
 app.post("/api/vault/move-in", requireAuth, (req, res) => {
   const { folder, name } = req.body;
+  const safeFolder = folder || "";
   const email = req.user.email || req.user.uid;
-  const sourcePath = path.join(UPLOAD_PATH, folder, name);
+  const sourcePath = path.join(UPLOAD_PATH, safeFolder, name);
   const destDir = path.join(UPLOAD_PATH, "_vault", email);
   const destPath = path.join(destDir, name);
   
@@ -7070,7 +7071,7 @@ app.post("/api/vault/move-in", requireAuth, (req, res) => {
   
   fs.renameSync(sourcePath, destPath);
   
-  const index = fileCache.findIndex(f => f.folder === folder && f.name === name);
+  const index = fileCache.findIndex(f => f.folder === safeFolder && f.name === name);
   if (index !== -1) {
     fileCache.splice(index, 1);
   }
@@ -7089,13 +7090,14 @@ app.post("/api/vault/bulk-move-in", requireAuth, (req, res) => {
 
   let moved = 0;
   files.forEach(({ folder, name }) => {
-    const sourcePath = path.join(UPLOAD_PATH, folder, name);
+    const safeFolder = folder || "";
+    const sourcePath = path.join(UPLOAD_PATH, safeFolder, name);
     const destPath = path.join(destDir, name);
     
     if (fs.existsSync(sourcePath)) {
       fs.renameSync(sourcePath, destPath);
       
-      const index = fileCache.findIndex(f => f.folder === folder && f.name === name);
+      const index = fileCache.findIndex(f => f.folder === safeFolder && f.name === name);
       if (index !== -1) {
         fileCache.splice(index, 1);
       }
