@@ -1384,13 +1384,15 @@ app.post("/api/auth/2fa/verify-setup", requireAuth, async (req, res) => {
     }
 
     if (verified) {
-      const db = admin.firestore();
-      await db.collection("security").doc(req.user.uid).set({
+      const dbJson = readDb();
+      if (!dbJson.security) dbJson.security = {};
+      dbJson.security[req.user.uid] = {
         mfaEnabled: true,
         mfaMethod: method,
         mfaSecret: method === "app" ? secret : null,
         updatedAt: new Date().toISOString()
-      }, { merge: true });
+      };
+      writeDb(dbJson);
       res.json({ success: true });
     } else {
       res.status(400).json({ error: "Invalid code" });
@@ -4329,19 +4331,6 @@ app.post("/auth/register", async (req, res) => {
     // Also check if email exists in any uid
     if (Object.values(dbUsers.users).some(u => u.email === email)) throw new Error("auth/email-already-exists");
 
-    // Store profile in Firestore
-    const db = admin.firestore();
-    await db.collection("users").doc(userRecord.uid).set({
-      uid: userRecord.uid,
-      email: userRecord.email,
-      name: name || "",
-      avatar: "",
-      role: assignedRole,
-      createdAt: new Date().toISOString(),
-      lastLogin: null,
-      metadata: metadata || {},
-    });
-
     // Store role and default permissions in local db.json
     const defaultPermissions = {
       super_admin: { canUpload: true, canDelete: true, canShare: true, canDownload: true },
@@ -4352,10 +4341,15 @@ app.post("/auth/register", async (req, res) => {
 
     const updatedDb = readDb();
     updatedDb.users[email] = {
+      uid: userRecord.uid,
       email: email,
+      name: name || "",
+      avatar: "",
       role: assignedRole,
       permissions: defaultPermissions[assignedRole] || defaultPermissions.guest,
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      lastLogin: null,
+      metadata: metadata || {},
     };
     if (inviteToken && updatedDb.invites[inviteToken]) {
       delete updatedDb.invites[inviteToken]; // Consume the one-time token
