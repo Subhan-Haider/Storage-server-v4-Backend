@@ -614,8 +614,9 @@ const requireSuperAdmin = (req, res, next) => {
 
 const requireAdmin = (req, res, next) => {
   requireAuth(req, res, () => {
+    console.log("In requireAdmin callback, req.userRole:", req.userRole, "req.user:", req.user);
     if (req.userRole !== "super_admin" && req.userRole !== "admin") {
-      return res.status(403).json({ error: "Admin privileges required." });
+      return res.status(403).json({ error: "Admin privileges required. Role was: " + req.userRole });
     }
     next();
   });
