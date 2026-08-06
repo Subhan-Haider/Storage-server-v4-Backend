@@ -5435,7 +5435,7 @@ app.post("/api/invites/generate", requireAdmin, async (req, res) => {
   
   // Build the invite URL pointing to the correct domain.
   const origin = req.headers.origin || req.headers.referer?.replace(/\/$/, "");
-  const backendUrl = origin || dbData.settings?.customBaseUrl || (process.env.SERVER_BASE_URL || `https://server.lootops.me`).replace(/\/+$/, "");
+  const backendUrl = dbData.settings?.customBaseUrl || (origin && !origin.includes("localhost") ? origin : null) || (process.env.SERVER_BASE_URL || `https://server.lootops.me`).replace(/\/+$/, "");
   const inviteUrl = `${backendUrl}/register?invite=${token}`;
   
   if (email) {
