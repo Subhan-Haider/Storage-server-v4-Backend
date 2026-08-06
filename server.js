@@ -36,6 +36,18 @@ const passwordsEngine = require("./passwords_engine");
 const appsEngine = require("./apps_engine");
 const createLfsRouter = require("./lfs_server");
 
+// =====================
+// EMAIL TRANSPORTER
+// =====================
+const transporter = nodemailer.createTransport({
+  host: process.env.SMTP_HOST || "smtp.zoho.com",
+  port: parseInt(process.env.SMTP_PORT) || 465,
+  secure: process.env.SMTP_SECURE !== "false", // true for 465, false for other ports
+  auth: {
+    user: process.env.SMTP_USER || "info@lootops.me",
+    pass: process.env.SMTP_PASS || "" // Provide pass in .env
+  }
+});
 const app = express();
 app.use(cookieParser());
 
@@ -5264,8 +5276,8 @@ app.post("/auth/update-password", requireUserAuth, async (req, res) => {
 // RBAC & USER MANAGEMENT
 // =====================
 
-app.post("/api/invites/generate", requireAdmin, (req, res) => {
-  const { role } = req.body;
+app.post("/api/invites/generate", requireAdmin, async (req, res) => {
+  const { role, email } = req.body;
   if (!["super_admin", "admin", "home_member", "guest"].includes(role)) {
     return res.status(400).json({ error: "Invalid role specified." });
   }
@@ -5285,7 +5297,7 @@ app.post("/api/invites/generate", requireAdmin, (req, res) => {
   };
   
   writeDb(dbData);
-  logEvent("INVITE_GENERATED", { role, by: req.user.email });
+  logEvent("INVITE_GENERATED", { role, by: req.user.email, sentTo: email || null });
   
   // Build the invite URL pointing to the self-contained backend register page.
   // This page lives on the Express server itself — no Vercel/frontend dependency.
@@ -5293,7 +5305,39 @@ app.post("/api/invites/generate", requireAdmin, (req, res) => {
   const backendUrl = (process.env.SERVER_BASE_URL || `https://server.lootops.me`).replace(/\/+$/, "");
   const inviteUrl = `${backendUrl}/register?invite=${token}`;
   
-  res.json({ success: true, token, role, inviteUrl });
+  if (email) {
+    try {
+      await transporter.sendMail({
+        from: `"LootOps Storage" <${process.env.SMTP_FROM || process.env.SMTP_USER || "info@lootops.me"}>`,
+        to: email,
+        subject: "You've been invited to LootOps Storage",
+        html: `
+          <div style="font-family: Arial, sans-serif; padding: 24px; color: #333; max-width: 500px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+            <div style="text-align: center; margin-bottom: 24px;">
+              <div style="width: 48px; height: 48px; background: linear-gradient(135deg, #6366f1, #8b5cf6); border-radius: 12px; display: inline-block;"></div>
+            </div>
+            <h2 style="text-align: center; color: #0f172a; margin-top: 0;">You're Invited!</h2>
+            <p style="font-size: 16px; color: #475569; line-height: 1.6; text-align: center;">
+              You have been invited to join LootOps Storage with the role of <strong>${role.replace('_', ' ')}</strong>.
+            </p>
+            <div style="text-align: center; margin: 32px 0;">
+              <a href="${inviteUrl}" style="background: linear-gradient(135deg, #6366f1, #4f46e5); color: white; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block; box-shadow: 0 4px 6px rgba(99,102,241,0.2);">Accept Invite</a>
+            </div>
+            <p style="color: #94a3b8; font-size: 13px; text-align: center; margin-bottom: 0;">This is a one-time use link.</p>
+            <div style="margin-top: 32px; padding-top: 24px; border-top: 1px solid #f1f5f9; color: #94a3b8; font-size: 12px; text-align: center;">
+              If the button doesn't work, copy and paste this URL into your browser:<br>
+              <a href="${inviteUrl}" style="color: #6366f1; word-break: break-all;">${inviteUrl}</a>
+            </div>
+          </div>
+        `
+      });
+    } catch (err) {
+      console.error("Failed to send invite email:", err);
+      return res.status(500).json({ error: "Invite generated, but failed to send email. You can copy the link manually.", token, inviteUrl });
+    }
+  }
+
+  res.json({ success: true, token, role, inviteUrl, emailSent: !!email });
 });
 
 app.get("/api/users", requireAdmin, (req, res) => {
