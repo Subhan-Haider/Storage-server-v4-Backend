@@ -4755,7 +4755,7 @@ app.post("/register", async (req, res) => {
     const verificationToken = crypto.randomBytes(32).toString('hex');
     const updatedDb = readDb();
     // Store full user record (with passwordHash for local auth)
-    updatedDb.users[email] = {
+    updatedDb.users[uid] = {
       uid,
       email,
       name: name || "",
@@ -5027,7 +5027,8 @@ app.post("/auth/login", async (req, res) => {
     if (!user) {
       const err = new Error(); err.response = { data: { error: { message: "EMAIL_NOT_FOUND" } } }; throw err;
     }
-    const uid = user.uid || Object.keys(dbData.users).find(k => dbData.users[k].email === email);
+    const userKey = Object.keys(dbData.users).find(k => dbData.users[k].email === email);
+    const uid = user.uid || userKey;
     
     // Check lockout
     if (user.lockedUntil && Date.now() < user.lockedUntil) {
@@ -5046,9 +5047,9 @@ app.post("/auth/login", async (req, res) => {
     const isValid = await bcrypt.compare(password, user.passwordHash || "");
     if (!isValid) {
        // Increment failed logins
-       dbData.users[uid].failedLogins = (dbData.users[uid].failedLogins || 0) + 1;
-       if (dbData.users[uid].failedLogins >= 5) {
-         dbData.users[uid].lockedUntil = Date.now() + 15 * 60 * 1000; // 15 mins
+       dbData.users[userKey].failedLogins = (dbData.users[userKey].failedLogins || 0) + 1;
+       if (dbData.users[userKey].failedLogins >= 5) {
+         dbData.users[userKey].lockedUntil = Date.now() + 15 * 60 * 1000; // 15 mins
        }
        writeDb(dbData);
        const err = new Error(); err.response = { data: { error: { message: "INVALID_PASSWORD" } } }; throw err;
@@ -5056,15 +5057,15 @@ app.post("/auth/login", async (req, res) => {
     
     // Update lastLogin in Firestore / DB and reset lockout
     try {
-      if (dbData.users[uid]) {
-        dbData.users[uid].lastLogin = new Date().toISOString();
-        dbData.users[uid].failedLogins = 0;
-        dbData.users[uid].lockedUntil = null;
+      if (dbData.users[userKey]) {
+        dbData.users[userKey].lastLogin = new Date().toISOString();
+        dbData.users[userKey].failedLogins = 0;
+        dbData.users[userKey].lockedUntil = null;
         writeDb(dbData);
       }
     } catch (_) {}
 
-    const idToken = jwt.sign({ uid, email: user.email, name: user.name, tokenVersion: dbData.users[uid].tokenVersion || 0 }, process.env.JWT_SECRET || "default_secret", { expiresIn: "24h" });
+    const idToken = jwt.sign({ uid, email: user.email, name: user.name, tokenVersion: dbData.users[userKey].tokenVersion || 0 }, process.env.JWT_SECRET || "default_secret", { expiresIn: "24h" });
     const expiresIn = 86400;
 
     // Fetch profile
@@ -5072,7 +5073,7 @@ app.post("/auth/login", async (req, res) => {
     try {
       const dbData = readDb();
         if (!dbData.users) dbData.users = {};
-        if (dbData.users[uid]) profile = dbData.users[uid];
+        if (dbData.users[userKey]) profile = dbData.users[userKey];
     } catch (_) {}
 
     res.json({ success: true, token: idToken, expiresIn, uid, profile });
