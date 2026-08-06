@@ -4300,6 +4300,394 @@ const requireUserAuth = async (req, res, next) => {
 // =====================
 
 function buildRegisterPage({ state, token = "", role = "", errorMsg = "", name = "" }) {
+  const roleLabels = { super_admin: "Super Admin", admin: "Admin", home_member: "Home Member", guest: "Guest" };
+  const roleColors = { super_admin: "#7c3aed", admin: "#2563eb", home_member: "#059669", guest: "#d97706" };
+  const roleLabel = roleLabels[role] || role.replace(/_/g, " ");
+  const roleColor = roleColors[role] || "#6366f1";
+
+  const states = {
+    form: {
+      icon: `<svg width="52" height="52" viewBox="0 0 52 52" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect width="52" height="52" rx="16" fill="#f0f4ff"/>
+        <path d="M12 18C12 16.9 12.9 16 14 16H38C39.1 16 40 16.9 40 18V34C40 35.1 39.1 36 38 36H14C12.9 36 12 35.1 12 34V18Z" stroke="#6366f1" stroke-width="2" fill="none"/>
+        <path d="M12 18L26 27L40 18" stroke="#6366f1" stroke-width="2" stroke-linecap="round"/>
+      </svg>`,
+      title: "You've been invited",
+      subtitle: role ? `Join as <strong style="color:${roleColor}">${roleLabel}</strong>` : "Create your account to get started",
+      body: `
+        <form id="regForm" onsubmit="handleSubmit(event)" autocomplete="off">
+          <input type="hidden" name="invite" value="${token}" />
+          <div class="row2">
+            <div class="field">
+              <label>Full Name</label>
+              <div class="input-wrap">
+                <svg class="input-icon" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="7" r="3" stroke="#9ca3af" stroke-width="1.5"/><path d="M3 17c0-3.314 3.134-6 7-6s7 2.686 7 6" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <input type="text" name="name" placeholder="Jane Doe" value="${name}" autocomplete="name" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Email Address</label>
+              <div class="input-wrap">
+                <svg class="input-icon" viewBox="0 0 20 20" fill="none"><rect x="2" y="5" width="16" height="12" rx="2" stroke="#9ca3af" stroke-width="1.5"/><path d="M2 7l8 5 8-5" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <input type="email" name="email" placeholder="jane@example.com" required autocomplete="email" />
+              </div>
+            </div>
+          </div>
+          <div class="row2">
+            <div class="field">
+              <label>Password</label>
+              <div class="input-wrap">
+                <svg class="input-icon" viewBox="0 0 20 20" fill="none"><rect x="4" y="9" width="12" height="9" rx="2" stroke="#9ca3af" stroke-width="1.5"/><path d="M7 9V6a3 3 0 016 0v3" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <input type="password" id="pwdField" name="password" placeholder="Min 8 chars" required autocomplete="new-password" />
+                <button type="button" class="eye-btn" onclick="togglePwd('pwdField',this)" tabindex="-1">
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M2 10s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6z" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="2.5" stroke="currentColor" stroke-width="1.5"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Confirm Password</label>
+              <div class="input-wrap">
+                <svg class="input-icon" viewBox="0 0 20 20" fill="none"><rect x="4" y="9" width="12" height="9" rx="2" stroke="#9ca3af" stroke-width="1.5"/><path d="M7 9V6a3 3 0 016 0v3" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <input type="password" id="cfmField" name="confirm" placeholder="Repeat password" required autocomplete="new-password" />
+                <button type="button" class="eye-btn" onclick="togglePwd('cfmField',this)" tabindex="-1">
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M2 10s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6z" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="2.5" stroke="currentColor" stroke-width="1.5"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="pwd-rules" id="pwdRules">
+            <span id="r-len">8+ characters</span>
+            <span id="r-upper">Uppercase</span>
+            <span id="r-num">Number</span>
+            <span id="r-sym">Symbol</span>
+          </div>
+          <div id="errBox" class="error-box" style="display:none"></div>
+          <button type="submit" class="btn-primary" id="submitBtn">
+            <span id="btnText">Create Account</span>
+            <span id="btnSpinner" style="display:none">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" style="animation:spin 0.8s linear infinite;vertical-align:middle"><circle cx="12" cy="12" r="10" stroke="rgba(255,255,255,0.3)" stroke-width="3"/><path d="M12 2a10 10 0 010 20" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>
+              Creating account…
+            </span>
+          </button>
+        </form>
+        <script>
+          const pwd = document.getElementById('pwdField');
+          const rules = { 'r-len': v => v.length >= 8, 'r-upper': v => /[A-Z]/.test(v), 'r-num': v => /[0-9]/.test(v), 'r-sym': v => /[^A-Za-z0-9]/.test(v) };
+          pwd.addEventListener('input', () => {
+            const v = pwd.value;
+            Object.entries(rules).forEach(([id, fn]) => {
+              const el = document.getElementById(id);
+              el.className = fn(v) ? 'ok' : '';
+            });
+          });
+          function togglePwd(id, btn) {
+            const f = document.getElementById(id);
+            f.type = f.type === 'password' ? 'text' : 'password';
+            btn.style.color = f.type === 'text' ? '#6366f1' : '#9ca3af';
+          }
+          async function handleSubmit(e) {
+            e.preventDefault();
+            const form = e.target;
+            const pass = form.password.value;
+            const confirm = form.confirm.value;
+            if (pass !== confirm) { showError('Passwords do not match.'); return; }
+            const allOk = Object.values(rules).every(fn => fn(pass));
+            if (!allOk) { showError('Please meet all password requirements.'); return; }
+            document.getElementById('submitBtn').disabled = true;
+            document.getElementById('btnText').style.display = 'none';
+            document.getElementById('btnSpinner').style.display = 'inline';
+            try {
+              const res = await fetch('/register', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ invite: form.invite.value, name: form.name.value, email: form.email.value, password: pass })
+              });
+              const html = await res.text();
+              document.open(); document.write(html); document.close();
+            } catch(err) {
+              showError('Network error. Please try again.');
+              document.getElementById('submitBtn').disabled = false;
+              document.getElementById('btnText').style.display = 'inline';
+              document.getElementById('btnSpinner').style.display = 'none';
+            }
+          }
+          function showError(msg) {
+            const el = document.getElementById('errBox');
+            el.innerHTML = '⚠️ ' + msg;
+            el.style.display = 'block';
+          }
+        </script>`,
+    },
+    success: {
+      icon: `<svg width="52" height="52" viewBox="0 0 52 52" fill="none"><rect width="52" height="52" rx="16" fill="#ecfdf5"/><circle cx="26" cy="26" r="12" stroke="#10b981" stroke-width="2"/><path d="M20 26l4 4 8-8" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+      title: "You're all set!",
+      subtitle: "Your account has been created. This invite link is now expired.",
+      body: `<p class="info-text">You can now sign in using your email and password.</p>
+             <a href="/" class="btn-primary" style="display:block;text-decoration:none;text-align:center;">Sign In →</a>`,
+    },
+    expired: {
+      icon: `<svg width="52" height="52" viewBox="0 0 52 52" fill="none"><rect width="52" height="52" rx="16" fill="#fef3c7"/><circle cx="26" cy="26" r="12" stroke="#f59e0b" stroke-width="2"/><path d="M26 20v7M26 31v1" stroke="#f59e0b" stroke-width="2.5" stroke-linecap="round"/></svg>`,
+      title: "Invite Expired",
+      subtitle: "This invite link has already been used or is no longer valid.",
+      body: `<p class="info-text">Ask your administrator to generate a new invite link for you.</p>`,
+    },
+    error: {
+      icon: `<svg width="52" height="52" viewBox="0 0 52 52" fill="none"><rect width="52" height="52" rx="16" fill="#fef2f2"/><circle cx="26" cy="26" r="12" stroke="#ef4444" stroke-width="2"/><path d="M22 22l8 8M30 22l-8 8" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round"/></svg>`,
+      title: "Something went wrong",
+      subtitle: errorMsg || "An unexpected error occurred.",
+      body: `<p class="info-text">Please go back and try again.</p>
+             <button onclick="history.back()" class="btn-primary">← Go Back</button>`,
+    },
+  };
+
+  const s = states[state] || states.error;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${state === "form" ? "Create Account — LootOps" : s.title + " — LootOps"}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,300..900;1,14..32,300..900&display=swap" rel="stylesheet" />
+  <style>
+    @keyframes fadeUp { from { opacity:0; transform:translateY(16px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      min-height: 100vh;
+      font-family: "Inter", system-ui, -apple-system, sans-serif;
+      background: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    /* Subtle grid background */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background-image: radial-gradient(circle at 1px 1px, #e2e8f0 1px, transparent 0);
+      background-size: 28px 28px;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .card {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 520px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 20px;
+      padding: 44px 40px 36px;
+      box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05), 0 10px 40px -10px rgba(0,0,0,0.1);
+      animation: fadeUp 0.4s cubic-bezier(.22,.61,.36,1) both;
+    }
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 28px;
+    }
+    .logo-mark {
+      width: 32px; height: 32px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .logo-mark svg { width: 18px; height: 18px; }
+    .logo-name { font-weight: 700; font-size: 17px; color: #0f172a; letter-spacing: -0.3px; }
+    .divider { height: 1px; background: #f1f5f9; margin-bottom: 28px; }
+    .icon-wrap { margin-bottom: 20px; }
+    .icon-wrap svg, .icon-wrap img { display: block; }
+    h1 {
+      color: #0f172a;
+      font-size: 22px;
+      font-weight: 700;
+      margin-bottom: 6px;
+      letter-spacing: -0.4px;
+    }
+    .subtitle {
+      color: #64748b;
+      font-size: 14px;
+      margin-bottom: 24px;
+      line-height: 1.6;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: ${roleColor}14;
+      border: 1px solid ${roleColor}33;
+      color: ${roleColor};
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 24px;
+    }
+    .row2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: block;
+      color: #374151;
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 5px;
+    }
+    .input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .input-icon {
+      position: absolute;
+      left: 12px;
+      width: 16px; height: 16px;
+      pointer-events: none;
+      flex-shrink: 0;
+    }
+    .input-wrap input {
+      width: 100%;
+      padding: 10px 36px 10px 36px;
+      background: #f8fafc;
+      border: 1.5px solid #e2e8f0;
+      border-radius: 10px;
+      color: #0f172a;
+      font-size: 13.5px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+    }
+    .input-wrap input::placeholder { color: #cbd5e1; }
+    .input-wrap input:focus {
+      border-color: #6366f1;
+      background: #fafbff;
+      box-shadow: 0 0 0 3px rgba(99,102,241,0.08);
+    }
+    .eye-btn {
+      position: absolute;
+      right: 10px;
+      background: none;
+      border: none;
+      cursor: pointer;
+      color: #9ca3af;
+      padding: 4px;
+      display: flex;
+      align-items: center;
+      border-radius: 4px;
+      transition: color 0.15s;
+    }
+    .eye-btn svg { width: 16px; height: 16px; }
+    .eye-btn:hover { color: #6366f1; }
+    .pwd-rules {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      margin-top: -4px;
+    }
+    .pwd-rules span {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #94a3b8;
+      border: 1px solid #e2e8f0;
+      transition: all 0.2s;
+    }
+    .pwd-rules span.ok {
+      background: #ecfdf5;
+      color: #10b981;
+      border-color: #a7f3d0;
+    }
+    .btn-primary {
+      width: 100%;
+      margin-top: 4px;
+      padding: 12px;
+      background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      font-size: 14.5px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: opacity 0.15s, transform 0.1s, box-shadow 0.15s;
+      box-shadow: 0 2px 8px rgba(99,102,241,0.35), 0 1px 2px rgba(99,102,241,0.2);
+      letter-spacing: 0.1px;
+    }
+    .btn-primary:hover { opacity: 0.92; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(99,102,241,0.4); }
+    .btn-primary:active { transform: translateY(0); box-shadow: 0 1px 4px rgba(99,102,241,0.3); }
+    .btn-primary:disabled { opacity: 0.65; cursor: not-allowed; transform: none; }
+    .error-box {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #dc2626;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 13px;
+      margin-bottom: 12px;
+      line-height: 1.5;
+    }
+    .info-text {
+      color: #64748b;
+      font-size: 14px;
+      line-height: 1.7;
+      margin-bottom: 20px;
+    }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px solid #f1f5f9;
+      color: #94a3b8;
+      font-size: 12px;
+    }
+    .footer-dot { width: 3px; height: 3px; border-radius: 50%; background: #cbd5e1; }
+    @media (max-width: 480px) {
+      .card { padding: 32px 24px 28px; }
+      .row2 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">
+      <div class="logo-mark">
+        <svg viewBox="0 0 18 18" fill="none"><rect x="2" y="2" width="6" height="6" rx="1.5" fill="white"/><rect x="10" y="2" width="6" height="6" rx="1.5" fill="white" opacity="0.7"/><rect x="2" y="10" width="6" height="6" rx="1.5" fill="white" opacity="0.7"/><rect x="10" y="10" width="6" height="6" rx="1.5" fill="white" opacity="0.4"/></svg>
+      </div>
+      <span class="logo-name">LootOps Storage</span>
+    </div>
+    <div class="divider"></div>
+    <div class="icon-wrap">${s.icon}</div>
+    <h1>${s.title}</h1>
+    <p class="subtitle">${s.subtitle}</p>
+    ${role && state === "form" ? `<div class="badge">🏷️ ${roleLabel}</div>` : ""}
+    ${s.body}
+    <div class="footer">
+      <span>Secured by LootOps</span>
+      <div class="footer-dot"></div>
+      <span>One-time invite link</span>
+      <div class="footer-dot"></div>
+      <span>Private & Encrypted</span>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+
   const states = {
     form: {
       icon: "✉️",
