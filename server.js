@@ -36,18 +36,7 @@ const passwordsEngine = require("./passwords_engine");
 const appsEngine = require("./apps_engine");
 const createLfsRouter = require("./lfs_server");
 
-// =====================
-// EMAIL TRANSPORTER
-// =====================
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST || "smtp.zoho.com",
-  port: parseInt(process.env.SMTP_PORT) || 465,
-  secure: process.env.SMTP_SECURE !== "false", // true for 465, false for other ports
-  auth: {
-    user: process.env.SMTP_USER || "info@lootops.me",
-    pass: process.env.SMTP_PASS || "" // Provide pass in .env
-  }
-});
+
 const app = express();
 app.use(cookieParser());
 
