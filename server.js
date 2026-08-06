@@ -4853,7 +4853,7 @@ app.post("/auth/register", async (req, res) => {
 
     const verificationToken = crypto.randomBytes(32).toString('hex');
     const updatedDb = readDb();
-    updatedDb.users[email] = {
+    updatedDb.users[userRecord.uid] = {
       uid: userRecord.uid,
       email: email,
       name: name || "",
