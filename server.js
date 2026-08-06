@@ -7232,16 +7232,6 @@ app.get("/setup", (req, res) => {
   res.sendFile(path.join(__dirname, "setup.html"));
 });
 
-// =====================
-// REGISTER REDIRECT
-// If someone opens an invite link that points to the backend domain (server.lootops.me/register?invite=...)
-// redirect them to the correct Next.js frontend (storage.lootops.me/register?invite=...)
-// =====================
-app.get("/register", (req, res) => {
-  const frontendUrl = process.env.FRONTEND_URL || BASE_URL;
-  const invite = req.query.invite ? `?invite=${req.query.invite}` : "";
-  res.redirect(302, `${frontendUrl}/register${invite}`);
-});
 
 // =====================
 // START SERVER
