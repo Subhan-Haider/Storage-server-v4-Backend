@@ -4296,6 +4296,7 @@ const requireUserAuth = async (req, res, next) => {
 // POST /auth/register — Create new user account (requires invite token)
 app.post("/auth/register", async (req, res) => {
   const { email, password, name, metadata, inviteToken } = req.body;
+  console.log("[REGISTER] Body received:", { email, hasPassword: !!password, inviteToken, bodyKeys: Object.keys(req.body || {}) });
   if (!email || !password) {
     return res.status(400).json({ error: "email and password are required" });
   }
@@ -7224,6 +7225,17 @@ app.use('/lfs', lfsRouter);
 // =====================
 app.get("/setup", (req, res) => {
   res.sendFile(path.join(__dirname, "setup.html"));
+});
+
+// =====================
+// REGISTER REDIRECT
+// If someone opens an invite link that points to the backend domain (server.lootops.me/register?invite=...)
+// redirect them to the correct Next.js frontend (storage.lootops.me/register?invite=...)
+// =====================
+app.get("/register", (req, res) => {
+  const frontendUrl = process.env.FRONTEND_URL || BASE_URL;
+  const invite = req.query.invite ? `?invite=${req.query.invite}` : "";
+  res.redirect(302, `${frontendUrl}/register${invite}`);
 });
 
 // =====================
