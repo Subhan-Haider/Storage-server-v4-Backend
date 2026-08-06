@@ -5433,10 +5433,9 @@ app.post("/api/invites/generate", requireAdmin, async (req, res) => {
   writeDb(dbData);
   logEvent("INVITE_GENERATED", { role, by: req.user.email, sentTo: email || null });
   
-  // Build the invite URL pointing to the self-contained backend register page.
-  // This page lives on the Express server itself — no Vercel/frontend dependency.
-  // It expires automatically once the invite is used.
-  const backendUrl = (process.env.SERVER_BASE_URL || `https://server.lootops.me`).replace(/\/+$/, "");
+  // Build the invite URL pointing to the correct domain.
+  const origin = req.headers.origin || req.headers.referer?.replace(/\/$/, "");
+  const backendUrl = origin || dbData.settings?.customBaseUrl || (process.env.SERVER_BASE_URL || `https://server.lootops.me`).replace(/\/+$/, "");
   const inviteUrl = `${backendUrl}/register?invite=${token}`;
   
   if (email) {
