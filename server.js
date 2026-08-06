@@ -4293,6 +4293,344 @@ const requireUserAuth = async (req, res, next) => {
   }
 };
 
+// =====================
+// SELF-CONTAINED INVITE REGISTRATION PAGE
+// GET  /register?invite=TOKEN  → serve registration form (or expired page)
+// POST /register               → process registration, expire the token, show success
+// =====================
+
+function buildRegisterPage({ state, token = "", role = "", errorMsg = "", name = "" }) {
+  const states = {
+    form: {
+      icon: "✉️",
+      title: "You've been invited",
+      subtitle: role ? `You're joining as <strong>${role.replace("_", " ")}</strong>` : "Create your account to get started",
+      body: `
+        <form id="regForm" onsubmit="handleSubmit(event)">
+          <input type="hidden" name="invite" value="${token}" />
+          <div class="field">
+            <label>Full Name</label>
+            <input type="text" name="name" placeholder="Jane Doe" value="${name}" autocomplete="name" />
+          </div>
+          <div class="field">
+            <label>Email Address</label>
+            <input type="email" name="email" placeholder="jane@example.com" required autocomplete="email" />
+          </div>
+          <div class="field">
+            <label>Password</label>
+            <input type="password" name="password" placeholder="Min 8 chars, 1 uppercase, 1 number, 1 symbol" required autocomplete="new-password" />
+          </div>
+          <div class="field">
+            <label>Confirm Password</label>
+            <input type="password" name="confirm" placeholder="Repeat your password" required autocomplete="new-password" />
+          </div>
+          ${errorMsg ? `<div class="error-box">⚠️ ${errorMsg}</div>` : ""}
+          <button type="submit" class="btn-primary" id="submitBtn">
+            <span id="btnText">Create Account</span>
+            <span id="btnSpinner" style="display:none">Creating…</span>
+          </button>
+        </form>
+        <script>
+          async function handleSubmit(e) {
+            e.preventDefault();
+            const form = e.target;
+            const pass = form.password.value;
+            const confirm = form.confirm.value;
+            if (pass !== confirm) { showError("Passwords do not match."); return; }
+            document.getElementById("submitBtn").disabled = true;
+            document.getElementById("btnText").style.display = "none";
+            document.getElementById("btnSpinner").style.display = "inline";
+            try {
+              const res = await fetch("/register", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  invite: form.invite.value,
+                  name: form.name.value,
+                  email: form.email.value,
+                  password: pass
+                })
+              });
+              const html = await res.text();
+              document.open(); document.write(html); document.close();
+            } catch(err) {
+              showError("Network error. Please try again.");
+              document.getElementById("submitBtn").disabled = false;
+              document.getElementById("btnText").style.display = "inline";
+              document.getElementById("btnSpinner").style.display = "none";
+            }
+          }
+          function showError(msg) {
+            let el = document.getElementById("errBox");
+            if (!el) { el = document.createElement("div"); el.id = "errBox"; el.className = "error-box"; document.getElementById("regForm").insertBefore(el, document.querySelector(".btn-primary")); }
+            el.innerHTML = "⚠️ " + msg;
+          }
+        </script>`,
+    },
+    success: {
+      icon: "🎉",
+      title: "Account Created!",
+      subtitle: "Welcome aboard. Your invite link has been used and is now expired.",
+      body: `<p class="info-text">You can now sign in to your account using your email and password.</p>
+             <a href="/" class="btn-primary" style="display:inline-block;text-decoration:none;text-align:center;">Go to Login →</a>`,
+    },
+    expired: {
+      icon: "🔒",
+      title: "Invite Expired",
+      subtitle: "This invite link has already been used or is invalid.",
+      body: `<p class="info-text">Please ask your administrator to generate a new invite link for you.</p>`,
+    },
+    error: {
+      icon: "❌",
+      title: "Something went wrong",
+      subtitle: errorMsg || "An unexpected error occurred during registration.",
+      body: `<p class="info-text">Please go back and try again, or contact your administrator.</p>
+             <button onclick="history.back()" class="btn-primary">← Go Back</button>`,
+    },
+  };
+
+  const s = states[state] || states.error;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${state === "form" ? "Create Account — LootOps" : s.title + " — LootOps"}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      min-height: 100vh;
+      font-family: "Inter", system-ui, sans-serif;
+      background: linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: rgba(255,255,255,0.06);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 24px;
+      padding: 48px 40px;
+      box-shadow: 0 32px 64px rgba(0,0,0,0.4), 0 0 0 1px rgba(255,255,255,0.05) inset;
+      animation: fadeUp 0.5s ease both;
+    }
+    @keyframes fadeUp {
+      from { opacity:0; transform:translateY(20px); }
+      to   { opacity:1; transform:translateY(0); }
+    }
+    .icon {
+      font-size: 48px;
+      text-align: center;
+      margin-bottom: 20px;
+      display: block;
+      filter: drop-shadow(0 4px 12px rgba(99,102,241,0.4));
+    }
+    h1 {
+      color: #f1f5f9;
+      font-size: 26px;
+      font-weight: 700;
+      text-align: center;
+      margin-bottom: 8px;
+      letter-spacing: -0.3px;
+    }
+    .subtitle {
+      color: #94a3b8;
+      font-size: 14px;
+      text-align: center;
+      margin-bottom: 32px;
+      line-height: 1.6;
+    }
+    .subtitle strong { color: #a5b4fc; }
+    .field {
+      margin-bottom: 16px;
+    }
+    .field label {
+      display: block;
+      color: #cbd5e1;
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 6px;
+    }
+    .field input {
+      width: 100%;
+      padding: 12px 16px;
+      background: rgba(255,255,255,0.07);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 10px;
+      color: #f1f5f9;
+      font-size: 14px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .field input::placeholder { color: #475569; }
+    .field input:focus {
+      border-color: #6366f1;
+      background: rgba(99,102,241,0.08);
+    }
+    .btn-primary {
+      width: 100%;
+      margin-top: 8px;
+      padding: 13px;
+      background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: opacity 0.2s, transform 0.1s;
+      box-shadow: 0 4px 16px rgba(99,102,241,0.4);
+    }
+    .btn-primary:hover { opacity: 0.9; transform: translateY(-1px); }
+    .btn-primary:active { transform: translateY(0); }
+    .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+    .error-box {
+      background: rgba(239,68,68,0.15);
+      border: 1px solid rgba(239,68,68,0.3);
+      color: #fca5a5;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 13px;
+      margin-bottom: 14px;
+      line-height: 1.5;
+    }
+    .info-text {
+      color: #94a3b8;
+      font-size: 14px;
+      line-height: 1.7;
+      text-align: center;
+      margin-bottom: 24px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(99,102,241,0.15);
+      border: 1px solid rgba(99,102,241,0.3);
+      color: #a5b4fc;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin: 0 auto 28px;
+      display: block;
+      text-align: center;
+      width: fit-content;
+    }
+    .footer {
+      text-align: center;
+      margin-top: 28px;
+      color: #475569;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="icon">${s.icon}</span>
+    <h1>${s.title}</h1>
+    <p class="subtitle">${s.subtitle}</p>
+    ${role && state === "form" ? `<span class="badge">🏷️ Role: ${role.replace(/_/g, " ")}</span>` : ""}
+    ${s.body}
+    <div class="footer">Powered by LootOps Storage · Secure &amp; Private</div>
+  </div>
+</body>
+</html>`;
+}
+
+// GET /register?invite=TOKEN
+app.get("/register", (req, res) => {
+  const { invite } = req.query;
+  if (!invite) {
+    return res.status(400).send(buildRegisterPage({ state: "expired" }));
+  }
+  const db = readDb();
+  const inviteData = db.invites && db.invites[invite];
+  if (!inviteData) {
+    return res.status(410).send(buildRegisterPage({ state: "expired" }));
+  }
+  res.send(buildRegisterPage({ state: "form", token: invite, role: inviteData.role }));
+});
+
+// POST /register  (AJAX form submission — returns full HTML response)
+app.post("/register", async (req, res) => {
+  const { invite, email, password, name } = req.body;
+  if (!invite || !email || !password) {
+    return res.status(400).send(buildRegisterPage({ state: "form", token: invite || "", errorMsg: "Email and password are required.", name: name || "" }));
+  }
+
+  // Validate invite token
+  const db = readDb();
+  const inviteData = db.invites && db.invites[invite];
+  if (!inviteData) {
+    return res.status(410).send(buildRegisterPage({ state: "expired" }));
+  }
+
+  // Password strength
+  if (password.length < 8 || !/[A-Z]/.test(password) || !/[0-9]/.test(password) || !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) {
+    return res.status(400).send(buildRegisterPage({
+      state: "form", token: invite, role: inviteData.role, name: name || "",
+      errorMsg: "Password must be at least 8 characters with 1 uppercase letter, 1 number, and 1 special character."
+    }));
+  }
+
+  // Check email already registered
+  if (Object.values(db.users || {}).some(u => u.email === email)) {
+    return res.status(409).send(buildRegisterPage({
+      state: "form", token: invite, role: inviteData.role, name: name || "",
+      errorMsg: "An account with this email already exists."
+    }));
+  }
+
+  try {
+    const uid = uuidv4();
+    const passwordHash = await bcrypt.hash(password, 12);
+    const assignedRole = inviteData.role || "guest";
+
+    const defaultPermissions = {
+      super_admin: { canUpload: true, canDelete: true, canShare: true, canDownload: true },
+      admin:       { canUpload: true, canDelete: true, canShare: true, canDownload: true },
+      home_member: { canUpload: true, canDelete: false, canShare: false, canDownload: true },
+      guest:       { canUpload: false, canDelete: false, canShare: false, canDownload: true }
+    };
+
+    const updatedDb = readDb();
+    // Store full user record (with passwordHash for local auth)
+    updatedDb.users[email] = {
+      uid,
+      email,
+      name: name || "",
+      avatar: "",
+      role: assignedRole,
+      passwordHash,
+      permissions: defaultPermissions[assignedRole] || defaultPermissions.guest,
+      createdAt: new Date().toISOString(),
+      lastLogin: null,
+      metadata: {},
+    };
+    // Expire (consume) the invite token
+    delete updatedDb.invites[invite];
+    writeDb(updatedDb);
+
+    logEvent("USER_REGISTERED", { email, role: assignedRole, via: "invite-page" });
+
+    res.send(buildRegisterPage({ state: "success" }));
+  } catch (err) {
+    console.error("[/register POST] Error:", err);
+    res.status(500).send(buildRegisterPage({ state: "error", errorMsg: err.message || "Registration failed." }));
+  }
+});
+
 // POST /auth/register — Create new user account (requires invite token)
 app.post("/auth/register", async (req, res) => {
   const { email, password, name, metadata, inviteToken } = req.body;
@@ -4809,10 +5147,11 @@ app.post("/api/invites/generate", requireAdmin, (req, res) => {
   writeDb(dbData);
   logEvent("INVITE_GENERATED", { role, by: req.user.email });
   
-  // Build the invite URL using the known frontend URL (BASE_URL defaults to https://storage.lootops.me).
-  // This ensures the link always points to the Next.js frontend regardless of which domain the admin used.
-  const frontendUrl = (process.env.FRONTEND_URL || BASE_URL).replace(/\/+$/, "");
-  const inviteUrl = `${frontendUrl}/register?invite=${token}`;
+  // Build the invite URL pointing to the self-contained backend register page.
+  // This page lives on the Express server itself — no Vercel/frontend dependency.
+  // It expires automatically once the invite is used.
+  const backendUrl = (process.env.SERVER_BASE_URL || `https://server.lootops.me`).replace(/\/+$/, "");
+  const inviteUrl = `${backendUrl}/register?invite=${token}`;
   
   res.json({ success: true, token, role, inviteUrl });
 });
