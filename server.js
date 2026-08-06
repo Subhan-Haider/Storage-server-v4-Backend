@@ -5109,8 +5109,9 @@ app.post("/auth/forgot-password", async (req, res) => {
     dbData.users[uid].resetTokenExpiry = Date.now() + 3600000;
     writeDb(dbData);
     
-    const backendUrl = req.protocol + "://" + req.get("host");
-    const resetLink = `${backendUrl}/reset-password?token=${token}`;
+    const backendUrl = process.env.SERVER_BASE_URL || (req.protocol + "://" + req.get("host"));
+    const frontendUrl = process.env.FRONTEND_URL || "https://server.lootops.me";
+    const resetLink = `${frontendUrl}/reset-password?token=${token}`;
     
     if (transporter) {
       await transporter.sendMail({
