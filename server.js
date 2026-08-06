@@ -4912,7 +4912,33 @@ app.post("/auth/register", async (req, res) => {
 app.get("/verify-email", (req, res) => {
   const token = req.query.token;
   if (!token) {
-    return res.status(400).send("<h3>Invalid or missing token</h3>");
+    return res.status(400).send(`
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Invalid Link</title>
+        <style>
+          body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background: #f8fafc; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; color: #334155; }
+          .container { background: white; padding: 40px; border-radius: 16px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03); text-align: center; max-width: 400px; width: 100%; border: 1px solid #e2e8f0; }
+          .icon { width: 64px; height: 64px; background: #fee2e2; color: #ef4444; border-radius: 50%; display: flex; justify-content: center; align-items: center; margin: 0 auto 24px; font-size: 32px; }
+          h2 { color: #0f172a; margin: 0 0 12px; font-size: 24px; }
+          p { margin: 0 0 32px; font-size: 16px; color: #64748b; line-height: 1.5; }
+          a { display: inline-block; background: #f1f5f9; color: #475569; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; width: 100%; box-sizing: border-box; transition: background 0.2s; }
+          a:hover { background: #e2e8f0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="icon">!</div>
+          <h2>Missing Token</h2>
+          <p>No verification token was provided in the link.</p>
+          <a href="/">Return to Home</a>
+        </div>
+      </body>
+      </html>
+    `);
   }
 
   const db = readDb();
@@ -4930,14 +4956,60 @@ app.get("/verify-email", (req, res) => {
     delete db.users[foundEmail].verificationToken;
     writeDb(db);
     return res.send(`
-      <div style="font-family: sans-serif; text-align: center; margin-top: 50px;">
-        <h2 style="color: #10b981;">Email Verified!</h2>
-        <p>Your account is now active.</p>
-        <a href="/" style="display:inline-block;background:#4f46e5;color:#fff;padding:10px 20px;text-decoration:none;border-radius:8px;">Go to Login</a>
-      </div>
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Email Verified</title>
+        <style>
+          body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background: #f8fafc; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; color: #334155; }
+          .container { background: white; padding: 40px; border-radius: 16px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03); text-align: center; max-width: 400px; width: 100%; border: 1px solid #e2e8f0; }
+          .icon { width: 64px; height: 64px; background: #d1fae5; color: #10b981; border-radius: 50%; display: flex; justify-content: center; align-items: center; margin: 0 auto 24px; font-size: 32px; }
+          h2 { color: #0f172a; margin: 0 0 12px; font-size: 24px; }
+          p { margin: 0 0 32px; font-size: 16px; color: #64748b; line-height: 1.5; }
+          a { display: inline-block; background: #4f46e5; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; width: 100%; box-sizing: border-box; transition: background 0.2s; }
+          a:hover { background: #4338ca; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="icon">✓</div>
+          <h2>Email Verified!</h2>
+          <p>Your email has been successfully verified. Your account is now fully active.</p>
+          <a href="/">Go to Login</a>
+        </div>
+      </body>
+      </html>
     `);
   } else {
-    return res.status(400).send("<h3>Invalid or expired verification link</h3>");
+    return res.status(400).send(`
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Invalid Link</title>
+        <style>
+          body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background: #f8fafc; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; color: #334155; }
+          .container { background: white; padding: 40px; border-radius: 16px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03); text-align: center; max-width: 400px; width: 100%; border: 1px solid #e2e8f0; }
+          .icon { width: 64px; height: 64px; background: #fee2e2; color: #ef4444; border-radius: 50%; display: flex; justify-content: center; align-items: center; margin: 0 auto 24px; font-size: 32px; }
+          h2 { color: #0f172a; margin: 0 0 12px; font-size: 24px; }
+          p { margin: 0 0 32px; font-size: 16px; color: #64748b; line-height: 1.5; }
+          a { display: inline-block; background: #f1f5f9; color: #475569; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; width: 100%; box-sizing: border-box; transition: background 0.2s; }
+          a:hover { background: #e2e8f0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="icon">!</div>
+          <h2>Invalid Link</h2>
+          <p>This verification link is invalid or has already been used.</p>
+          <a href="/">Return to Home</a>
+        </div>
+      </body>
+      </html>
+    `);
   }
 });
 
