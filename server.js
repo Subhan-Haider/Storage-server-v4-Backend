@@ -5433,9 +5433,9 @@ app.post("/api/invites/generate", requireAdmin, async (req, res) => {
   writeDb(dbData);
   logEvent("INVITE_GENERATED", { role, by: req.user.email, sentTo: email || null });
   
-  // Build the invite URL pointing to the correct domain.
-  const origin = req.headers.origin || req.headers.referer?.replace(/\/$/, "");
-  const backendUrl = dbData.settings?.customBaseUrl || (origin && !origin.includes("localhost") ? origin : null) || (process.env.SERVER_BASE_URL || `https://server.lootops.me`).replace(/\/+$/, "");
+  // Build the invite URL using the actual host from the request (most reliable).
+  const backendUrl = (dbData.settings?.customBaseUrl || "").replace(/\/+$/, "") ||
+    `${req.protocol}://${req.get("host")}`;
   const inviteUrl = `${backendUrl}/register?invite=${token}`;
   
   if (email) {
@@ -5597,7 +5597,7 @@ app.post("/api/users/:email/reset-password", requireAdmin, async (req, res) => {
     writeDb(dbData);
     
     if (transporter) {
-      const resetLink = `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/reset-password?token=${token}`;
+      const resetLink = `${(dbData.settings?.customBaseUrl || process.env.NEXT_PUBLIC_APP_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "")}/reset-password?token=${token}`;
       await transporter.sendMail({
         from: process.env.SMTP_FROM || process.env.SMTP_USER,
         to: targetEmail,
