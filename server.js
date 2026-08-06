@@ -4809,7 +4809,12 @@ app.post("/api/invites/generate", requireAdmin, (req, res) => {
   writeDb(dbData);
   logEvent("INVITE_GENERATED", { role, by: req.user.email });
   
-  res.json({ success: true, token, role });
+  // Build the invite URL using the known frontend URL (BASE_URL defaults to https://storage.lootops.me).
+  // This ensures the link always points to the Next.js frontend regardless of which domain the admin used.
+  const frontendUrl = (process.env.FRONTEND_URL || BASE_URL).replace(/\/+$/, "");
+  const inviteUrl = `${frontendUrl}/register?invite=${token}`;
+  
+  res.json({ success: true, token, role, inviteUrl });
 });
 
 app.get("/api/users", requireAdmin, (req, res) => {
