@@ -5433,8 +5433,9 @@ app.post("/api/invites/generate", requireAdmin, async (req, res) => {
   writeDb(dbData);
   logEvent("INVITE_GENERATED", { role, by: req.user.email, sentTo: email || null });
   
-  // Build the invite URL using the actual host from the request (most reliable).
+  // Build the invite URL using the best available domain source.
   const backendUrl = (dbData.settings?.customBaseUrl || "").replace(/\/+$/, "") ||
+    (process.env.SERVER_BASE_URL || "").replace(/\/+$/, "") ||
     `${req.protocol}://${req.get("host")}`;
   const inviteUrl = `${backendUrl}/register?invite=${token}`;
   
