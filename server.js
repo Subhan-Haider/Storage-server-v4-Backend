@@ -4426,6 +4426,13 @@ function buildRegisterPage({ state, token = "", role = "", errorMsg = "", name =
       body: `<p class="info-text">You can now sign in using your email and password.</p>
              <a href="/" class="btn-primary" style="display:block;text-decoration:none;text-align:center;">Sign In →</a>`,
     },
+    success_verify: {
+      icon: `<svg width="52" height="52" viewBox="0 0 52 52" fill="none"><rect width="52" height="52" rx="16" fill="#ecfdf5"/><circle cx="26" cy="26" r="12" stroke="#10b981" stroke-width="2"/><path d="M20 26l4 4 8-8" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+      title: "Check your email",
+      subtitle: "Your account has been created, but you need to verify your email.",
+      body: `<p class="info-text">We sent a verification link to your email address. Please click it to activate your account.</p>
+             <a href="/" class="btn-primary" style="display:block;text-decoration:none;text-align:center;">Go to Login</a>`,
+    },
     expired: {
       icon: `<svg width="52" height="52" viewBox="0 0 52 52" fill="none"><rect width="52" height="52" rx="16" fill="#fef3c7"/><circle cx="26" cy="26" r="12" stroke="#f59e0b" stroke-width="2"/><path d="M26 20v7M26 31v1" stroke="#f59e0b" stroke-width="2.5" stroke-linecap="round"/></svg>`,
       title: "Invite Expired",
@@ -4745,6 +4752,7 @@ app.post("/register", async (req, res) => {
       guest:       { canUpload: false, canDelete: false, canShare: false, canDownload: true }
     };
 
+    const verificationToken = crypto.randomBytes(32).toString('hex');
     const updatedDb = readDb();
     // Store full user record (with passwordHash for local auth)
     updatedDb.users[email] = {
@@ -4758,6 +4766,8 @@ app.post("/register", async (req, res) => {
       createdAt: new Date().toISOString(),
       lastLogin: null,
       metadata: {},
+      emailVerified: false,
+      verificationToken,
     };
     // Expire (consume) the invite token
     delete updatedDb.invites[invite];
@@ -4765,7 +4775,29 @@ app.post("/register", async (req, res) => {
 
     logEvent("USER_REGISTERED", { email, role: assignedRole, via: "invite-page" });
 
-    res.send(buildRegisterPage({ state: "success" }));
+    if (transporter) {
+      try {
+        const verifyLink = `${process.env.SERVER_BASE_URL || "http://localhost:5000"}/verify-email?token=${verificationToken}`;
+        await transporter.sendMail({
+          from: process.env.SMTP_FROM || process.env.SMTP_USER,
+          to: email,
+          subject: "Verify your email address",
+          html: `
+            <div style="font-family: sans-serif; padding: 40px 20px; background: #f8fafc; text-align: center;">
+              <div style="max-width: 560px; margin: 0 auto; background: #fff; border-radius: 16px; padding: 40px; box-shadow: 0 4px 12px rgba(0,0,0,0.08);">
+                <h2 style="color: #4f46e5; margin-top: 0;">Verify Your Email</h2>
+                <p style="color: #64748b;">Hi${name ? " " + name : ""},<br/>Click the button below to verify your email address and activate your account.</p>
+                <a href="${verifyLink}" style="display:inline-block;background:#4f46e5;color:#fff;padding:14px 28px;border-radius:8px;text-decoration:none;font-weight:600;margin-top:16px;">Verify Email</a>
+                <p style="color:#94a3b8;font-size:13px;margin-top:24px;">If you didn't create an account, you can safely ignore this email.</p>
+              </div>
+            </div>`,
+        });
+      } catch (err) {
+        console.error("Failed to send verification email:", err);
+      }
+    }
+
+    res.send(buildRegisterPage({ state: "success_verify" }));
   } catch (err) {
     console.error("[/register POST] Error:", err);
     res.status(500).send(buildRegisterPage({ state: "error", errorMsg: err.message || "Registration failed." }));
@@ -4819,6 +4851,7 @@ app.post("/auth/register", async (req, res) => {
       guest: { canUpload: false, canDelete: false, canShare: false, canDownload: true }
     };
 
+    const verificationToken = crypto.randomBytes(32).toString('hex');
     const updatedDb = readDb();
     updatedDb.users[email] = {
       uid: userRecord.uid,
@@ -4826,10 +4859,13 @@ app.post("/auth/register", async (req, res) => {
       name: name || "",
       avatar: "",
       role: assignedRole,
+      passwordHash: userRecord.passwordHash,
       permissions: defaultPermissions[assignedRole] || defaultPermissions.guest,
       createdAt: new Date().toISOString(),
       lastLogin: null,
       metadata: metadata || {},
+      emailVerified: false,
+      verificationToken,
     };
     if (inviteToken && updatedDb.invites[inviteToken]) {
       delete updatedDb.invites[inviteToken]; // Consume the one-time token
@@ -4839,7 +4875,7 @@ app.post("/auth/register", async (req, res) => {
     // Send email verification
     try {
       if (transporter) {
-        const verifyLink = "http://localhost:3000/verify";
+        const verifyLink = `${process.env.SERVER_BASE_URL || "http://localhost:5000"}/verify-email?token=${verificationToken}`;
         await transporter.sendMail({
           from: process.env.SMTP_FROM || process.env.SMTP_USER,
           to: email,
@@ -4872,6 +4908,39 @@ app.post("/auth/register", async (req, res) => {
   }
 });
 
+// GET /verify-email - Endpoint to verify email from email link
+app.get("/verify-email", (req, res) => {
+  const token = req.query.token;
+  if (!token) {
+    return res.status(400).send("<h3>Invalid or missing token</h3>");
+  }
+
+  const db = readDb();
+  let foundEmail = null;
+
+  for (const [email, user] of Object.entries(db.users || {})) {
+    if (user.verificationToken === token) {
+      foundEmail = email;
+      break;
+    }
+  }
+
+  if (foundEmail) {
+    db.users[foundEmail].emailVerified = true;
+    delete db.users[foundEmail].verificationToken;
+    writeDb(db);
+    return res.send(`
+      <div style="font-family: sans-serif; text-align: center; margin-top: 50px;">
+        <h2 style="color: #10b981;">Email Verified!</h2>
+        <p>Your account is now active.</p>
+        <a href="/" style="display:inline-block;background:#4f46e5;color:#fff;padding:10px 20px;text-decoration:none;border-radius:8px;">Go to Login</a>
+      </div>
+    `);
+  } else {
+    return res.status(400).send("<h3>Invalid or expired verification link</h3>");
+  }
+});
+
 // POST /auth/login — Sign in with email + password, returns idToken
 app.post("/auth/login", async (req, res) => {
   const { email, password } = req.body;
@@ -4896,6 +4965,10 @@ app.post("/auth/login", async (req, res) => {
     
     if (user.suspended) {
       return res.status(403).json({ error: "Your account has been suspended. Please contact the administrator." });
+    }
+
+    if (user.emailVerified === false) {
+      return res.status(403).json({ error: "Please verify your email address before logging in." });
     }
 
     const isValid = await bcrypt.compare(password, user.passwordHash || "");
