@@ -7719,7 +7719,7 @@ app.post("/api/vault/disable", requireAuth, (req, res) => {
 
 app.post("/api/vault/move-in", requireAuth, (req, res) => {
   const { folder, name } = req.body;
-  const safeFolder = folder || "";
+  const safeFolder = folder === "root" ? "" : (folder || "");
   const email = req.user.email || req.user.uid;
   const sourcePath = path.join(UPLOAD_PATH, safeFolder, name);
   const destDir = path.join(UPLOAD_PATH, "_vault", email);
@@ -7749,7 +7749,7 @@ app.post("/api/vault/bulk-move-in", requireAuth, (req, res) => {
 
   let moved = 0;
   files.forEach(({ folder, name }) => {
-    const safeFolder = folder || "";
+    const safeFolder = folder === "root" ? "" : (folder || "");
     const sourcePath = path.join(UPLOAD_PATH, safeFolder, name);
     const destPath = path.join(destDir, name);
     
@@ -7769,9 +7769,10 @@ app.post("/api/vault/bulk-move-in", requireAuth, (req, res) => {
 
 app.post("/api/vault/move-out", requireAuth, (req, res) => {
   const { folder, name } = req.body;
+  const safeFolder = folder === "root" ? "" : (folder || "");
   const email = req.user.email || req.user.uid;
   const sourcePath = path.join(UPLOAD_PATH, "_vault", email, name);
-  const destDir = path.join(UPLOAD_PATH, folder);
+  const destDir = path.join(UPLOAD_PATH, safeFolder);
   const destPath = path.join(destDir, name);
   
   if (!fs.existsSync(sourcePath)) return res.status(404).json({ error: "Vault file not found" });
