@@ -6318,7 +6318,7 @@ app.get("/api/apps/folders", (req, res) => {
   }
 });
 
-app.post("/api/apps/folders", requireAuth, (req, res) => {
+app.post("/api/apps/folders", (req, res) => {
   try {
     const { name } = req.body;
     if (!name) return res.status(400).json({ error: "Folder name required" });
@@ -6329,7 +6329,7 @@ app.post("/api/apps/folders", requireAuth, (req, res) => {
   }
 });
 
-app.put("/api/apps/folders/:folderId", requireAuth, (req, res) => {
+app.put("/api/apps/folders/:folderId", (req, res) => {
   try {
     const { name } = req.body;
     if (!name) return res.status(400).json({ error: "Folder name required" });
@@ -6341,7 +6341,7 @@ app.put("/api/apps/folders/:folderId", requireAuth, (req, res) => {
   }
 });
 
-app.delete("/api/apps/folders/:folderId", requireAuth, (req, res) => {
+app.delete("/api/apps/folders/:folderId", (req, res) => {
   try {
     appsEngine.deleteFolder(req.params.folderId);
     res.json({ success: true });
