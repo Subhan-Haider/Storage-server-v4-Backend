@@ -6417,7 +6417,7 @@ app.post("/api/apps", async (req, res) => {
   }
 });
 
-app.put("/api/apps/:appId", requireAuth, async (req, res) => {
+app.put("/api/apps/:appId", async (req, res) => {
   try {
     const { appId } = req.params;
     const { name, subdomain, baseDomain, forceTransfer, discordWebhookUrl, folderId } = req.body;
@@ -6480,7 +6480,7 @@ app.put("/api/apps/:appId", requireAuth, async (req, res) => {
   }
 });
 
-app.delete("/api/apps/:appId", requireAuth, async (req, res) => {
+app.delete("/api/apps/:appId", async (req, res) => {
   try {
     const { appId } = req.params;
     const appToDelete = appsEngine.getApps().find(a => a.id === appId);
