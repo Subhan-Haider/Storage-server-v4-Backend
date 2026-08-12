@@ -600,6 +600,7 @@ const requireAuth = async (req, res, next) => {
 
     next();
   } catch (err) {
+    console.error("requireAuth error:", err);
     return res.status(401).json({ error: "Invalid Firebase token" });
   }
 };
@@ -1894,6 +1895,233 @@ app.post("/upload", apiLimiter, requireUploadAuth, requirePermission("canUpload"
       sha256: fileHash
     });
   });
+});
+
+// =====================
+// UPLOAD FROM URL
+// =====================
+app.post("/admin/upload-from-url", apiLimiter, requireAuth, requirePermission("canUpload"), async (req, res) => {
+  const { url: remoteUrl, folder: rawFolder, public: isPublicStr } = req.body;
+
+  if (!remoteUrl || typeof remoteUrl !== "string") {
+    return res.status(400).json({ error: "A 'url' field is required." });
+  }
+
+  // Basic URL validation
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(remoteUrl);
+    if (!["http:", "https:"].includes(parsedUrl.protocol)) throw new Error("Bad protocol");
+  } catch {
+    return res.status(400).json({ error: "Invalid URL. Only http:// and https:// URLs are supported." });
+  }
+
+  const folderName = rawFolder ? rawFolder.replace(/[^a-zA-Z0-9.\-_/]/g, "") : "root";
+  const isPrivate = isPublicStr !== "true" && isPublicStr !== true;
+
+  try {
+    // Fetch the remote resource with browser-like headers to bypass CDN bot-blocks (e.g. Facebook)
+    const fetchResponse = await axios.get(remoteUrl, {
+      responseType: "arraybuffer",
+      maxContentLength: 500 * 1024 * 1024, // 500 MB max
+      timeout: 30000,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": `${parsedUrl.protocol}//${parsedUrl.hostname}/`,
+      },
+      maxRedirects: 10,
+    });
+
+    const contentType = fetchResponse.headers["content-type"] || "application/octet-stream";
+    const mimeBase = contentType.split(";")[0].trim();
+
+    // Determine file extension
+    const mimeToExt = {
+      "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png",
+      "image/gif": ".gif", "image/webp": ".webp", "image/svg+xml": ".svg",
+      "image/bmp": ".bmp", "image/tiff": ".tiff", "image/avif": ".avif",
+      "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
+      "audio/mpeg": ".mp3", "audio/ogg": ".ogg", "audio/wav": ".wav",
+      "application/pdf": ".pdf", "application/zip": ".zip",
+      "text/plain": ".txt", "text/html": ".html",
+    };
+
+    // Try to get filename from Content-Disposition header
+    let filename = null;
+    const cd = fetchResponse.headers["content-disposition"];
+    if (cd) {
+      const match = cd.match(/filename\*?=['"]?(?:UTF-8'')?([^'";\n]+)['"]?/i);
+      if (match) filename = decodeURIComponent(match[1].trim());
+    }
+
+    // Fall back to URL path
+    if (!filename) {
+      const urlPath = parsedUrl.pathname;
+      const urlBasename = path.basename(urlPath.split("?")[0]);
+      if (urlBasename && urlBasename.includes(".")) {
+        filename = urlBasename;
+      }
+    }
+
+    // Last resort: uuid + extension from content-type
+    const ext = mimeToExt[mimeBase] || path.extname(filename || "") || ".bin";
+    if (!filename || !path.extname(filename)) {
+      filename = `url-fetch-${crypto.randomBytes(8).toString("hex")}${ext}`;
+    }
+
+    // Sanitise filename
+    filename = filename.replace(/[^a-zA-Z0-9._\-]/g, "_");
+
+    // Resolve destination folder directory
+    const destDir = folderName === "root" ? UPLOAD_PATH : path.join(UPLOAD_PATH, folderName);
+    if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
+
+    let tempFilePath = path.join(destDir, filename);
+
+    // Avoid overwriting existing files by suffixing with a counter
+    if (fs.existsSync(tempFilePath)) {
+      const nameBase = path.basename(filename, path.extname(filename));
+      const nameExt = path.extname(filename);
+      filename = `${nameBase}-${crypto.randomBytes(4).toString("hex")}${nameExt}`;
+      tempFilePath = path.join(destDir, filename);
+    }
+
+    // Write buffer to disk
+    fs.writeFileSync(tempFilePath, Buffer.from(fetchResponse.data));
+
+    const isImage = mimeBase.startsWith("image/");
+    const isVideo = mimeBase.startsWith("video/");
+    let finalFilename = filename;
+    let hasThumb = false;
+    let exifData = null;
+
+    // Extract EXIF
+    if (isImage) {
+      try {
+        const exifr = require("exifr");
+        const parsedExif = await exifr.parse(tempFilePath, { pick: ["latitude", "longitude", "DateTimeOriginal", "Make", "Model"] });
+        if (parsedExif && (parsedExif.latitude || parsedExif.Make)) {
+          exifData = {
+            latitude: parsedExif.latitude,
+            longitude: parsedExif.longitude,
+            dateTimeOriginal: parsedExif.DateTimeOriginal,
+            cameraMake: parsedExif.Make,
+            cameraModel: parsedExif.Model,
+          };
+        }
+      } catch {}
+    }
+
+    // Sharp WebP compression + thumbnail
+    if (isImage && sharp) {
+      const processed = await processImageUpload(tempFilePath, filename, folderName);
+      if (processed) {
+        try { if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath); } catch {}
+        finalFilename = processed.name;
+        hasThumb = true;
+      }
+    }
+
+    const finalPath = folderName === "root"
+      ? path.join(UPLOAD_PATH, finalFilename)
+      : path.join(UPLOAD_PATH, folderName, finalFilename);
+
+    // SHA-256 hash
+    let fileHash = null;
+    try {
+      if (fs.existsSync(finalPath)) {
+        fileHash = crypto.createHash("sha256").update(fs.readFileSync(finalPath)).digest("hex");
+      }
+    } catch {}
+
+    const fileSize = fs.existsSync(finalPath) ? fs.statSync(finalPath).size : 0;
+
+    // Analytics
+    const db = readDb();
+    const dateStr = new Date().toISOString().split("T")[0];
+    db.analytics.totalUploads = (db.analytics.totalUploads || 0) + fileSize;
+    if (!db.analytics.dailyStats[dateStr]) db.analytics.dailyStats[dateStr] = { uploads: 0, downloads: 0 };
+    db.analytics.dailyStats[dateStr].uploads = (db.analytics.dailyStats[dateStr].uploads || 0) + fileSize;
+
+    // DB record
+    const fileKey = `${folderName}/${finalFilename}`;
+    db.files[fileKey] = {
+      isPublic: !isPrivate,
+      owner: req.user.email,
+      downloads: 0,
+      hash: fileHash,
+      pinned: false,
+      tags: [],
+      note: "",
+      expiresAt: null,
+      exif: exifData,
+      faceIds: [],
+      sourceUrl: remoteUrl,
+    };
+    writeDb(db);
+
+    // Immediate fileCache prepend
+    const extFinal = path.extname(finalFilename).toLowerCase();
+    let immediateType = "unknown";
+    if ([".jpg",".jpeg",".png",".gif",".webp",".svg",".ico",".bmp",".tiff",".avif"].includes(extFinal)) immediateType = "image";
+    else if ([".mp4",".webm",".mov",".avi",".mkv"].includes(extFinal)) immediateType = "video";
+    else if ([".mp3",".wav",".ogg",".flac",".aac",".m4a"].includes(extFinal)) immediateType = "audio";
+    else if ([".pdf"].includes(extFinal)) immediateType = "pdf";
+    else if ([".html",".htm"].includes(extFinal)) immediateType = "html";
+    else if ([".zip",".tar",".gz",".rar",".7z"].includes(extFinal)) immediateType = "archive";
+
+    const customBaseUrl = db.settings?.customBaseUrl || "";
+    const immediateEntry = {
+      name: finalFilename,
+      folder: folderName,
+      url: customBaseUrl ? `${customBaseUrl}/file-serve/${folderName}/${finalFilename}` : `/file-serve/${folderName}/${finalFilename}`,
+      thumbnailUrl: hasThumb ? (customBaseUrl ? `${customBaseUrl}/thumbnails/${finalFilename}-thumb.webp` : `/thumbnails/${finalFilename}-thumb.webp`) : null,
+      size: fileSize,
+      type: immediateType,
+      createdAt: new Date(),
+      isPublic: !isPrivate,
+      downloads: 0,
+      pinned: false,
+      expiresAt: null,
+      hash: fileHash,
+      tags: [],
+      note: "",
+      exif: exifData,
+      faceIds: [],
+      owner: req.user.email,
+    };
+    fileCache = [immediateEntry, ...fileCache.filter(f => !(f.folder === folderName && f.name === finalFilename))];
+
+    logEvent("FILE_UPLOAD_FROM_URL", { folder: folderName, name: finalFilename, size: fileSize, sourceUrl: remoteUrl });
+
+    sendSystemAlertEmail(
+      "File Saved from URL",
+      `A file <strong>${finalFilename}</strong> (${(fileSize / 1024 / 1024).toFixed(2)} MB) was fetched from a remote URL into the <strong>${folderName}</strong> folder.`,
+      "🌐",
+      "onUpload"
+    );
+
+    res.json({
+      success: true,
+      name: finalFilename,
+      folder: folderName,
+      url: `/file-serve/${folderName}/${finalFilename}`,
+      thumbnailUrl: hasThumb ? `/thumbnails/${finalFilename}-thumb.webp` : null,
+      sha256: fileHash,
+    });
+  } catch (err) {
+    console.error("❌ upload-from-url error:", err?.message || err);
+    const status = err?.response?.status;
+    if (status === 403 || status === 401) {
+      return res.status(400).json({ error: "Access denied by the remote server. The URL may be private or require login." });
+    }
+    if (status === 404) {
+      return res.status(400).json({ error: "Remote file not found (404). Check the URL and try again." });
+    }
+    return res.status(500).json({ error: `Could not fetch the remote URL: ${err?.message || "Unknown error"}` });
+  }
 });
 
 // =====================
@@ -6079,6 +6307,50 @@ function verifyVaultToken(req) {
 // APPS & ROOMS API
 // =====================
 // -------------------------
+// APPS FOLDERS ENDPOINTS
+// -------------------------
+app.get("/api/apps/folders", (req, res) => {
+  try {
+    const folders = appsEngine.getFolders();
+    res.json({ folders: folders || [] });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch folders" });
+  }
+});
+
+app.post("/api/apps/folders", requireAuth, (req, res) => {
+  try {
+    const { name } = req.body;
+    if (!name) return res.status(400).json({ error: "Folder name required" });
+    const folder = appsEngine.createFolder(name);
+    res.json({ folder });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to create folder" });
+  }
+});
+
+app.put("/api/apps/folders/:folderId", requireAuth, (req, res) => {
+  try {
+    const { name } = req.body;
+    if (!name) return res.status(400).json({ error: "Folder name required" });
+    const folder = appsEngine.updateFolder(req.params.folderId, name);
+    if (!folder) return res.status(404).json({ error: "Folder not found" });
+    res.json({ folder });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to update folder" });
+  }
+});
+
+app.delete("/api/apps/folders/:folderId", requireAuth, (req, res) => {
+  try {
+    appsEngine.deleteFolder(req.params.folderId);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to delete folder" });
+  }
+});
+
+// -------------------------
 // APPS DASHBOARD ENDPOINTS
 // -------------------------
 app.get("/api/apps", (req, res) => {
@@ -6092,7 +6364,7 @@ app.get("/api/apps", (req, res) => {
 
 app.post("/api/apps", async (req, res) => {
   try {
-    const { name, subdomain, baseDomain, customId, forceTransfer } = req.body;
+    const { name, subdomain, baseDomain, customId, forceTransfer, folderId } = req.body;
     if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
     
     const fullDomain = `${subdomain}.${baseDomain || 'lootops.me'}`;
@@ -6132,7 +6404,7 @@ app.post("/api/apps", async (req, res) => {
       } catch(e) {}
     }
     
-    const newApp = appsEngine.createApp(name, subdomain, baseDomain, customId);
+    const newApp = appsEngine.createApp(name, subdomain, baseDomain, customId, folderId);
     try {
       await cloudflareManager.addRoute(fullDomain, PORT);
     } catch (cfErr) {
@@ -6148,7 +6420,7 @@ app.post("/api/apps", async (req, res) => {
 app.put("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
-    const { name, subdomain, baseDomain, forceTransfer, discordWebhookUrl } = req.body;
+    const { name, subdomain, baseDomain, forceTransfer, discordWebhookUrl, folderId } = req.body;
     
     const oldApp = appsEngine.getApps().find(a => a.id === appId);
     if (!oldApp) return res.status(404).json({ error: "App not found" });
@@ -6189,8 +6461,9 @@ app.put("/api/apps/:appId", requireAuth, async (req, res) => {
         } catch(e) {}
       }
     }
-    
-    const updated = appsEngine.updateApp(appId, { name, subdomain, baseDomain, discordWebhookUrl });
+    const updates = { name, subdomain, baseDomain, discordWebhookUrl };
+    if (folderId !== undefined) updates.folderId = folderId;
+    const updated = appsEngine.updateApp(appId, updates);
     
     if (oldDomain !== newDomain) {
       try {

@@ -69,6 +69,7 @@ function getData() {
     const parsed = decryptData(rawData);
     if (!parsed.events) parsed.events = [];
     if (!parsed.devices) parsed.devices = [];
+    if (!parsed.folders) parsed.folders = [];
     parsed.apps = parsed.apps.map(a => ({ ...a, config: a.config || {}, pages: a.pages || [] }));
     return parsed;
   } catch (err) {
@@ -88,7 +89,7 @@ function getApps() {
   return getData().apps;
 }
 
-function createApp(name, subdomain, baseDomain, customId = null) {
+function createApp(name, subdomain, baseDomain, customId = null, folderId = null) {
   const data = getData();
   const apiKey = crypto.randomBytes(32).toString('hex');
   const newApp = {
@@ -97,6 +98,7 @@ function createApp(name, subdomain, baseDomain, customId = null) {
     subdomain,
     baseDomain: baseDomain || 'lootops.me',
     apiKey,
+    folderId,
     createdAt: new Date().toISOString()
   };
   data.apps.push(newApp);
@@ -155,6 +157,47 @@ function deleteApp(appId) {
   data.apps = data.apps.filter(a => a.id !== appId);
   data.crashes = data.crashes.filter(c => c.appId !== appId);
   data.devices = data.devices.filter(d => d.appId !== appId);
+  saveData(data);
+  return true;
+}
+
+// --- Folders Management ---
+
+function getFolders() {
+  return getData().folders;
+}
+
+function createFolder(name) {
+  const data = getData();
+  const newFolder = {
+    id: crypto.randomUUID(),
+    name,
+    createdAt: new Date().toISOString()
+  };
+  data.folders.push(newFolder);
+  saveData(data);
+  return newFolder;
+}
+
+function updateFolder(folderId, name) {
+  const data = getData();
+  const folderIndex = data.folders.findIndex(f => f.id === folderId);
+  if (folderIndex === -1) return null;
+  
+  data.folders[folderIndex].name = name;
+  saveData(data);
+  return data.folders[folderIndex];
+}
+
+function deleteFolder(folderId) {
+  const data = getData();
+  data.folders = data.folders.filter(f => f.id !== folderId);
+  // Optional: Move apps in this folder to root
+  data.apps.forEach(app => {
+    if (app.folderId === folderId) {
+      app.folderId = null;
+    }
+  });
   saveData(data);
   return true;
 }
@@ -283,6 +326,10 @@ async function sendNotification(appId, title, body, targetToken = null) {
 
 module.exports = {
   getApps,
+  getFolders,
+  createFolder,
+  updateFolder,
+  deleteFolder,
   createApp,
   getAppByApiKey,
   updateApp,
