@@ -6309,7 +6309,7 @@ function verifyVaultToken(req) {
 // -------------------------
 // APPS FOLDERS ENDPOINTS
 // -------------------------
-app.get("/api/apps/folders", (req, res) => {
+app.get("/api/apps/folders", requireAuth, (req, res) => {
   try {
     const folders = appsEngine.getFolders();
     res.json({ folders: folders || [] });
@@ -6318,7 +6318,7 @@ app.get("/api/apps/folders", (req, res) => {
   }
 });
 
-app.post("/api/apps/folders", (req, res) => {
+app.post("/api/apps/folders", requireAuth, (req, res) => {
   try {
     const { name } = req.body;
     if (!name) return res.status(400).json({ error: "Folder name required" });
@@ -6329,7 +6329,7 @@ app.post("/api/apps/folders", (req, res) => {
   }
 });
 
-app.put("/api/apps/folders/:folderId", (req, res) => {
+app.put("/api/apps/folders/:folderId", requireAuth, (req, res) => {
   try {
     const { name } = req.body;
     if (!name) return res.status(400).json({ error: "Folder name required" });
@@ -6341,7 +6341,7 @@ app.put("/api/apps/folders/:folderId", (req, res) => {
   }
 });
 
-app.delete("/api/apps/folders/:folderId", (req, res) => {
+app.delete("/api/apps/folders/:folderId", requireAuth, (req, res) => {
   try {
     appsEngine.deleteFolder(req.params.folderId);
     res.json({ success: true });
@@ -6353,7 +6353,7 @@ app.delete("/api/apps/folders/:folderId", (req, res) => {
 // -------------------------
 // APPS DASHBOARD ENDPOINTS
 // -------------------------
-app.get("/api/apps", (req, res) => {
+app.get("/api/apps", requireAuth, (req, res) => {
   try {
     const appsList = appsEngine.getApps();
     res.json({ apps: appsList });
@@ -6362,7 +6362,7 @@ app.get("/api/apps", (req, res) => {
   }
 });
 
-app.post("/api/apps", async (req, res) => {
+app.post("/api/apps", requireAuth, async (req, res) => {
   try {
     const { name, subdomain, baseDomain, customId, forceTransfer, folderId } = req.body;
     if (!name || !subdomain) return res.status(400).json({ error: "Name and subdomain required" });
@@ -6417,7 +6417,7 @@ app.post("/api/apps", async (req, res) => {
   }
 });
 
-app.put("/api/apps/:appId", async (req, res) => {
+app.put("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
     const { name, subdomain, baseDomain, forceTransfer, discordWebhookUrl, folderId } = req.body;
@@ -6480,7 +6480,7 @@ app.put("/api/apps/:appId", async (req, res) => {
   }
 });
 
-app.delete("/api/apps/:appId", async (req, res) => {
+app.delete("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
     const appToDelete = appsEngine.getApps().find(a => a.id === appId);
