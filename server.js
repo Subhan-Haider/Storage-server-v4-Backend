@@ -4502,7 +4502,7 @@ app.post("/admin/settings/notifications/preferences", requireAuth, (req, res) =>
 
 const FIREBASE_WEB_API_KEY = process.env.FIREBASE_WEB_API_KEY || "";
 
-// Middleware: require a valid Firebase ID token from the requesting user
+// Middleware: require a valid JWT token from the requesting user
 const requireUserAuth = async (req, res, next) => {
   const authHeader = req.headers["authorization"];
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -4512,9 +4512,17 @@ const requireUserAuth = async (req, res, next) => {
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
     const dbData = readDb();
-    if (dbData.users && dbData.users[decoded.email] && dbData.users[decoded.email].suspended) {
+    
+    // Check if user is suspended or invalid
+    const identifier = decoded.uid || decoded.email;
+    const userInDb = dbData.users?.[identifier] || 
+                     dbData.users?.[decoded.email] || 
+                     Object.values(dbData.users || {}).find(u => u.uid === decoded.uid || u.email === decoded.email);
+    
+    if (userInDb && userInDb.suspended) {
       return res.status(403).json({ error: "Your account has been suspended." });
     }
+    
     req.user = decoded;
     next();
   } catch (err) {
@@ -5032,44 +5040,53 @@ app.post("/register", async (req, res) => {
   }
 });
 
-// POST /auth/register — Create new user account (requires invite token)
+// POST /auth/register — Create new user account (requires invite token if not initial super_admin)
 app.post("/auth/register", async (req, res) => {
   const { email, password, name, metadata, inviteToken } = req.body;
-  console.log("[REGISTER] Body received:", { email, hasPassword: !!password, inviteToken, bodyKeys: Object.keys(req.body || {}) });
   if (!email || !password) {
-    return res.status(400).json({ error: "email and password are required" });
+    return res.status(400).json({ error: "Email and password are required" });
   }
+  const cleanEmail = String(email).trim().toLowerCase();
+  
   if (password.length < 8 || !/[A-Z]/.test(password) || !/[0-9]/.test(password) || !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) {
     return res.status(400).json({ error: "Password must be at least 8 characters long, and contain at least one uppercase letter, one number, and one special character." });
   }
 
   let assignedRole = "super_admin";
   const dbData = readDb();
+  const existingUsersCount = Object.keys(dbData.users || {}).length;
   
-  if (Object.keys(dbData.users).length > 0) {
+  if (existingUsersCount > 0) {
     if (!inviteToken) {
       return res.status(403).json({ error: "An invite token is required to register on this server." });
     }
-    const invite = dbData.invites[inviteToken];
+    const invite = dbData.invites?.[inviteToken];
     if (!invite) {
       return res.status(403).json({ error: "Invalid or expired invite token." });
     }
-    assignedRole = invite.role;
+    assignedRole = invite.role || "guest";
   }
 
   try {
+    const isAutoVerified = process.env.SMTP_ENABLED !== "true" || assignedRole === "super_admin" || !transporter;
     const userRecord = {
       uid: uuidv4(),
-      email,
+      email: cleanEmail,
       passwordHash: await bcrypt.hash(password, 12),
-      displayName: name || "",
-      emailVerified: false,
+      displayName: name ? String(name).trim() : "",
+      emailVerified: isAutoVerified,
     };
+    
     const dbUsers = readDb();
     if (!dbUsers.users) dbUsers.users = {};
     if (dbUsers.users[userRecord.uid]) throw new Error("auth/email-already-exists");
-    // Also check if email exists in any uid
-    if (Object.values(dbUsers.users).some(u => u.email === email)) throw new Error("auth/email-already-exists");
+    
+    // Check if email already exists
+    if (Object.values(dbUsers.users).some(u => u && u.email && u.email.trim().toLowerCase() === cleanEmail)) {
+      const err = new Error("auth/email-already-exists");
+      err.code = "auth/email-already-exists";
+      throw err;
+    }
 
     // Store role and default permissions in local db.json
     const defaultPermissions = {
@@ -5083,8 +5100,8 @@ app.post("/auth/register", async (req, res) => {
     const updatedDb = readDb();
     updatedDb.users[userRecord.uid] = {
       uid: userRecord.uid,
-      email: email,
-      name: name || "",
+      email: cleanEmail,
+      name: userRecord.displayName,
       avatar: "",
       role: assignedRole,
       passwordHash: userRecord.passwordHash,
@@ -5092,21 +5109,22 @@ app.post("/auth/register", async (req, res) => {
       createdAt: new Date().toISOString(),
       lastLogin: null,
       metadata: metadata || {},
-      emailVerified: false,
-      verificationToken,
+      emailVerified: isAutoVerified,
+      verificationToken: isAutoVerified ? undefined : verificationToken,
     };
-    if (inviteToken && updatedDb.invites[inviteToken]) {
+    
+    if (inviteToken && updatedDb.invites?.[inviteToken]) {
       delete updatedDb.invites[inviteToken]; // Consume the one-time token
     }
     writeDb(updatedDb);
 
-    // Send email verification
-    try {
-      if (transporter) {
+    // Send email verification if needed
+    if (!isAutoVerified && transporter) {
+      try {
         const verifyLink = `${process.env.SERVER_BASE_URL || "http://localhost:5000"}/verify-email?token=${verificationToken}`;
         await transporter.sendMail({
           from: process.env.SMTP_FROM || process.env.SMTP_USER,
-          to: email,
+          to: cleanEmail,
           subject: "Verify your email address",
           html: `
             <div style="font-family: sans-serif; padding: 40px 20px; background: #f8fafc; text-align: center;">
@@ -5118,17 +5136,18 @@ app.post("/auth/register", async (req, res) => {
               </div>
             </div>`,
         });
-      }
-    } catch (_) { /* Non-fatal: verification email might fail */ }
+      } catch (_) { /* Non-fatal: verification email might fail */ }
+    }
 
     res.status(201).json({
       success: true,
       uid: userRecord.uid,
       email: userRecord.email,
-      message: "Account created. Check your email to verify your address.",
+      emailVerified: isAutoVerified,
+      message: isAutoVerified ? "Account created successfully!" : "Account created. Check your email to verify your address.",
     });
   } catch (err) {
-    if (err.code === "auth/email-already-exists") {
+    if (err.code === "auth/email-already-exists" || err.message === "auth/email-already-exists") {
       return res.status(409).json({ error: "An account with this email already exists." });
     }
     console.error("Register error:", err);
@@ -5241,49 +5260,95 @@ app.get("/verify-email", (req, res) => {
   }
 });
 
-// POST /auth/login — Sign in with email + password, returns idToken
+// Helper to safely find a user in dbData regardless of whether keys are UIDs or emails
+function findUserRecord(dbUsers, identifier) {
+  if (!dbUsers || !identifier) return { user: null, key: null };
+  const cleanId = String(identifier).trim().toLowerCase();
+  
+  // Direct key lookup
+  if (dbUsers[identifier]) return { user: dbUsers[identifier], key: identifier };
+  
+  for (const [key, user] of Object.entries(dbUsers)) {
+    if (!user) continue;
+    if (key.toLowerCase() === cleanId) return { user, key };
+    if (user.uid && user.uid.toLowerCase() === cleanId) return { user, key };
+    if (user.email && user.email.trim().toLowerCase() === cleanId) return { user, key };
+    if (user.name && user.name.trim().toLowerCase() === cleanId) return { user, key };
+  }
+  return { user: null, key: null };
+}
+
+// POST /auth/login — Sign in with email/username + password, returns idToken and profile
 app.post("/auth/login", async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) {
-    return res.status(400).json({ error: "email and password are required" });
+    return res.status(400).json({ error: "Email and password are required" });
   }
 
   try {
-    const axios = require("axios");
     const dbData = readDb();
-    const user = Object.values(dbData.users || {}).find(u => u.email === email);
-    if (!user) {
-      const err = new Error(); err.response = { data: { error: { message: "EMAIL_NOT_FOUND" } } }; throw err;
+    const { user, key: userKey } = findUserRecord(dbData.users, email);
+    
+    if (!user || !userKey) {
+      return res.status(401).json({ error: "No account found with this email or username." });
     }
-    const userKey = Object.keys(dbData.users).find(k => dbData.users[k].email === email);
+    
     const uid = user.uid || userKey;
     
     // Check lockout
     if (user.lockedUntil && Date.now() < user.lockedUntil) {
       const remainingMinutes = Math.ceil((user.lockedUntil - Date.now()) / 60000);
-      return res.status(403).json({ error: `Account locked due to too many failed attempts. Try again in ${remainingMinutes} minutes.` });
+      return res.status(403).json({ 
+        error: `Account locked due to multiple failed login attempts. Please try again in ${remainingMinutes} minute${remainingMinutes > 1 ? 's' : ''}.`,
+        locked: true,
+        remainingMinutes
+      });
     }
     
     if (user.suspended) {
       return res.status(403).json({ error: "Your account has been suspended. Please contact the administrator." });
     }
 
+    // Email verification check
     if (user.emailVerified === false) {
-      return res.status(403).json({ error: "Please verify your email address before logging in." });
+      // If SMTP is not enabled on this server, auto-verify user to avoid lockouts
+      if (!transporter && process.env.SMTP_ENABLED !== "true") {
+        dbData.users[userKey].emailVerified = true;
+        writeDb(dbData);
+      } else {
+        return res.status(403).json({ 
+          error: "Please verify your email address before logging in.",
+          requiresVerification: true,
+          email: user.email 
+        });
+      }
     }
 
     const isValid = await bcrypt.compare(password, user.passwordHash || "");
     if (!isValid) {
        // Increment failed logins
        dbData.users[userKey].failedLogins = (dbData.users[userKey].failedLogins || 0) + 1;
+       const remainingAttempts = Math.max(0, 5 - dbData.users[userKey].failedLogins);
+       
        if (dbData.users[userKey].failedLogins >= 5) {
          dbData.users[userKey].lockedUntil = Date.now() + 15 * 60 * 1000; // 15 mins
+         writeDb(dbData);
+         return res.status(403).json({ 
+           error: "Too many failed attempts. Account locked for 15 minutes.",
+           locked: true,
+           remainingMinutes: 15
+         });
        }
+       
        writeDb(dbData);
-       const err = new Error(); err.response = { data: { error: { message: "INVALID_PASSWORD" } } }; throw err;
+       return res.status(401).json({ 
+         error: remainingAttempts > 0 
+           ? `Incorrect password. ${remainingAttempts} attempt${remainingAttempts > 1 ? 's' : ''} remaining before temporary lockout.`
+           : "Incorrect password."
+       });
     }
     
-    // Update lastLogin in Firestore / DB and reset lockout
+    // Update lastLogin in DB and reset lockout counter
     try {
       if (dbData.users[userKey]) {
         dbData.users[userKey].lastLogin = new Date().toISOString();
@@ -5293,31 +5358,44 @@ app.post("/auth/login", async (req, res) => {
       }
     } catch (_) {}
 
-    const idToken = jwt.sign({ uid, email: user.email, name: user.name, tokenVersion: dbData.users[userKey].tokenVersion || 0 }, process.env.JWT_SECRET || "default_secret", { expiresIn: "24h" });
-    const expiresIn = 86400;
+    const defaultPermissions = {
+      super_admin: { canUpload: true, canDelete: true, canShare: true, canDownload: true },
+      admin: { canUpload: true, canDelete: true, canShare: true, canDownload: true },
+      home_member: { canUpload: true, canDelete: false, canShare: false, canDownload: true },
+      guest: { canUpload: false, canDelete: false, canShare: false, canDownload: true }
+    };
 
-    // Fetch profile
-    let profile = {};
-    try {
-      const dbData = readDb();
-        if (!dbData.users) dbData.users = {};
-        if (dbData.users[userKey]) profile = dbData.users[userKey];
-    } catch (_) {}
+    const userRole = user.role || "admin";
+    const userPermissions = {
+      ...(defaultPermissions[userRole] || defaultPermissions.guest),
+      ...(user.permissions || {})
+    };
+
+    const tokenVersion = dbData.users[userKey].tokenVersion || 0;
+    const idToken = jwt.sign(
+      { uid, email: user.email, name: user.name || user.displayName, role: userRole, tokenVersion }, 
+      process.env.JWT_SECRET || "default_secret", 
+      { expiresIn: "30d" }
+    );
+    const expiresIn = 86400 * 30; // 30 days
+
+    // Construct enriched safe profile
+    const profile = {
+      uid,
+      email: user.email,
+      name: user.name || user.displayName || "",
+      avatar: user.avatar || "",
+      role: userRole,
+      permissions: userPermissions,
+      storageQuotaBytes: user.storageQuotaBytes || null,
+      createdAt: user.createdAt || null,
+      lastLogin: dbData.users[userKey].lastLogin
+    };
 
     res.json({ success: true, token: idToken, expiresIn, uid, profile });
   } catch (err) {
-    const code = err?.response?.data?.error?.message;
-    if (code === "INVALID_PASSWORD") {
-      return res.status(401).json({ error: "Wrong password." });
-    }
-    if (code === "EMAIL_NOT_FOUND" || code === "INVALID_LOGIN_CREDENTIALS") {
-      return res.status(401).json({ error: "Email not found." });
-    }
-    if (code === "TOO_MANY_ATTEMPTS_TRY_LATER") {
-      return res.status(429).json({ error: "Too many failed attempts. Please try again later." });
-    }
     console.error("Login error:", err?.response?.data || err.message);
-    res.status(500).json({ error: "Login failed." });
+    res.status(500).json({ error: err.message || "An unexpected error occurred during login." });
   }
 });
 
@@ -5546,10 +5624,76 @@ app.post("/auth/reset-password", async (req, res) => {
   }
 });
 
-// POST /auth/verify-email — (Re)send an email verification link
+// POST /auth/resend-verification — Public endpoint to request a new email verification link
+app.post("/auth/resend-verification", async (req, res) => {
+  const { email } = req.body;
+  if (!email) return res.status(400).json({ error: "Email is required" });
+
+  try {
+    const dbData = readDb();
+    const { user, key: userKey } = findUserRecord(dbData.users, email);
+
+    if (!user || !userKey) {
+      // Return success to avoid email enumeration
+      return res.json({ success: true, message: "If your email is registered, a verification link has been sent." });
+    }
+
+    if (user.emailVerified) {
+      return res.json({ success: true, message: "This account has already been verified. You can sign in now." });
+    }
+
+    // Auto-verify if SMTP is disabled
+    if (!transporter && process.env.SMTP_ENABLED !== "true") {
+      dbData.users[userKey].emailVerified = true;
+      writeDb(dbData);
+      return res.json({ success: true, message: "Account automatically verified. You can sign in now." });
+    }
+
+    const verificationToken = crypto.randomBytes(32).toString('hex');
+    dbData.users[userKey].verificationToken = verificationToken;
+    writeDb(dbData);
+
+    const backendUrl = process.env.SERVER_BASE_URL || (req.protocol + "://" + req.get("host"));
+    const verifyLink = `${backendUrl}/verify-email?token=${verificationToken}`;
+
+    if (transporter) {
+      await transporter.sendMail({
+        from: process.env.SMTP_FROM || process.env.SMTP_USER,
+        to: user.email,
+        subject: "Verify your email address",
+        html: `
+          <div style="font-family: sans-serif; padding: 40px 20px; background: #f8fafc; text-align: center;">
+            <div style="max-width: 560px; margin: 0 auto; background: #fff; border-radius: 16px; padding: 40px; box-shadow: 0 4px 12px rgba(0,0,0,0.08);">
+              <h2 style="color: #4f46e5; margin-top: 0;">Verify Your Email</h2>
+              <p style="color: #64748b;">Click the button below to verify your email address and activate your account.</p>
+              <a href="${verifyLink}" style="display:inline-block;background:#4f46e5;color:#fff;padding:14px 28px;border-radius:8px;text-decoration:none;font-weight:600;margin-top:16px;">Verify Email</a>
+              <p style="color:#94a3b8;font-size:13px;margin-top:24px;">If you didn't request this, you can safely ignore this email.</p>
+            </div>
+          </div>`,
+      });
+    }
+
+    res.json({ success: true, message: "Verification email sent. Please check your inbox." });
+  } catch (err) {
+    console.error("Resend verification error:", err);
+    res.status(500).json({ error: "Failed to send verification email." });
+  }
+});
+
+// POST /auth/verify-email — Authenticated endpoint to resend verification link
 app.post("/auth/verify-email", requireUserAuth, async (req, res) => {
   try {
-    const verifyLink = "http://localhost:3000/verify";
+    const dbData = readDb();
+    const { user, key: userKey } = findUserRecord(dbData.users, req.user.email);
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    const verificationToken = crypto.randomBytes(32).toString('hex');
+    dbData.users[userKey].verificationToken = verificationToken;
+    writeDb(dbData);
+
+    const backendUrl = process.env.SERVER_BASE_URL || (req.protocol + "://" + req.get("host"));
+    const verifyLink = `${backendUrl}/verify-email?token=${verificationToken}`;
+
     if (transporter) {
       await transporter.sendMail({
         from: process.env.SMTP_FROM || process.env.SMTP_USER,
@@ -5568,41 +5712,56 @@ app.post("/auth/verify-email", requireUserAuth, async (req, res) => {
 app.get("/auth/me", requireUserAuth, async (req, res) => {
   try {
     const dbData = readDb();
-      if (!dbData.users) dbData.users = {};
-      let profileData = dbData.users[req.user.email] || { email: req.user.email, name: req.user.name || "" };
-    const userRecord = dbData.users[req.user.email];
+    const { user, key: userKey } = findUserRecord(dbData.users, req.user.uid || req.user.email);
     
-    // Inject true RBAC role and permissions from db.json into the profile response
-    if (userRecord) {
-      profileData.role = userRecord.role;
-      profileData.storageQuotaBytes = userRecord.storageQuotaBytes; // Personal quota
-      
+    if (user && userKey) {
       const defaultPermissions = {
         super_admin: { canUpload: true, canDelete: true, canShare: true, canDownload: true },
         admin: { canUpload: true, canDelete: true, canShare: true, canDownload: true },
         home_member: { canUpload: true, canDelete: false, canShare: false, canDownload: true },
         guest: { canUpload: false, canDelete: false, canShare: false, canDownload: true }
       };
-      profileData.permissions = {
-        ...(defaultPermissions[userRecord.role] || defaultPermissions.guest),
-        ...(userRecord.permissions || {})
+
+      const userRole = user.role || "admin";
+      const permissions = {
+        ...(defaultPermissions[userRole] || defaultPermissions.guest),
+        ...(user.permissions || {})
       };
 
       // Calculate used storage for this user
       let used = 0;
       Object.values(dbData.files || {}).forEach(f => {
-        if (f.owner === req.user.email) used += (f.size || 0);
+        if (f.owner === user.email || f.ownerUid === user.uid) used += (f.size || 0);
       });
-      profileData.usedStorageBytes = used;
-      
-    } else {
-      profileData.role = "user";
-      profileData.permissions = { canUpload: false, canDelete: false, canShare: false, canDownload: true };
-      profileData.usedStorageBytes = 0;
-    }
 
-    res.json({ success: true, profile: profileData });
+      const profileData = {
+        uid: user.uid || userKey,
+        email: user.email,
+        name: user.name || user.displayName || "",
+        avatar: user.avatar || "",
+        role: userRole,
+        permissions,
+        storageQuotaBytes: user.storageQuotaBytes || null,
+        usedStorageBytes: used,
+        createdAt: user.createdAt || null,
+        lastLogin: user.lastLogin || null,
+      };
+
+      return res.json({ success: true, profile: profileData });
+    } else {
+      const fallbackProfile = {
+        uid: req.user.uid || "unknown",
+        email: req.user.email || "",
+        name: req.user.name || "",
+        avatar: "",
+        role: req.user.role || "user",
+        permissions: { canUpload: false, canDelete: false, canShare: false, canDownload: true },
+        usedStorageBytes: 0,
+      };
+      return res.json({ success: true, profile: fallbackProfile });
+    }
   } catch (err) {
+    console.error("/auth/me error:", err);
     res.status(500).json({ error: "Failed to fetch profile." });
   }
 });
