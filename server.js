@@ -298,74 +298,228 @@ app.use((req, res, next) => {
   );
 
   if (matchedApp) {
-    const pages = appsEngine.getAppPages(matchedApp.id);
-    if (pages && pages.length > 0) {
-      const page = pages.find(p => p.path === req.path);
-      if (page) {
-        const type = (page.type || '').toLowerCase();
-        if (type === 'html') {
-          res.setHeader('Content-Type', 'text/html');
-          return res.send(page.content);
-        } else if (type === 'markdown') {
-          res.setHeader('Content-Type', 'text/html');
-          const { marked } = require('marked');
-          const htmlContent = marked.parse(page.content);
-          return res.send(`
-            <!DOCTYPE html>
-            <html>
-            <head>
-              <meta charset="utf-8">
-              <meta name="viewport" content="width=device-width, initial-scale=1">
-              <title>${matchedApp.name || 'App'}</title>
-              <style>
-                body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; padding: 2rem; max-width: 800px; margin: 0 auto; color: #333; }
-                h1, h2, h3, h4, h5, h6 { margin-top: 1.5em; margin-bottom: 0.5em; }
-                pre { background: #f6f8fa; padding: 16px; overflow: auto; border-radius: 6px; position: relative; }
-                code { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace; background: #f6f8fa; padding: 0.2em 0.4em; border-radius: 3px; font-size: 85%; }
-                pre code { background: transparent; padding: 0; }
-                a { color: #0969da; text-decoration: none; }
-                a:hover { text-decoration: underline; }
-                img { max-width: 100%; box-sizing: content-box; background-color: #fff; }
-                blockquote { padding: 0 1em; color: #57606a; border-left: .25em solid #d0d7de; margin: 0; }
-                table { border-spacing: 0; border-collapse: collapse; margin-top: 0; margin-bottom: 16px; }
-                table th, table td { padding: 6px 13px; border: 1px solid #d0d7de; }
-                table tr { background-color: #fff; border-top: 1px solid #hsla(210,18%,87%,1); }
-                table tr:nth-child(2n) { background-color: #f6f8fa; }
-                .copy-btn { position: absolute; top: 8px; right: 8px; padding: 4px 8px; font-size: 12px; font-family: inherit; color: #57606a; background: #ffffff; border: 1px solid #d0d7de; border-radius: 4px; cursor: pointer; opacity: 0; transition: opacity 0.2s; }
-                pre:hover .copy-btn { opacity: 1; }
-                .copy-btn:hover { background: #f3f4f6; }
-                .copy-btn:active { background: #e5e7eb; }
-              </style>
-            </head>
-            <body>
-              ${htmlContent}
-              <script>
-                document.querySelectorAll('pre').forEach(pre => {
-                  const button = document.createElement('button');
-                  button.className = 'copy-btn';
-                  button.innerText = 'Copy';
-                  button.onclick = () => {
-                    const code = pre.querySelector('code');
-                    const text = code ? code.innerText : pre.innerText;
-                    navigator.clipboard.writeText(text).then(() => {
-                      button.innerText = 'Copied!';
-                      setTimeout(() => button.innerText = 'Copy', 2000);
-                    });
-                  };
-                  pre.appendChild(button);
-                });
-              </script>
-            </body>
-            </html>
-          `);
-        } else {
-          res.setHeader('Content-Type', 'text/plain');
-          return res.send(page.content);
-        }
+    const pages = appsEngine.getAppPages(matchedApp.id) || [];
+
+    // Case 1: No pages hosted yet -> Render stunning "Coming Soon" page
+    if (pages.length === 0) {
+      res.setHeader('Content-Type', 'text/html');
+      return res.send(`
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>${matchedApp.name || 'App'} — Coming Soon</title>
+          <link rel="preconnect" href="https://fonts.googleapis.com">
+          <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+          <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+          <style>
+            * { box-sizing: border-box; margin: 0; padding: 0; }
+            body {
+              font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+              background: radial-gradient(circle at 50% 0%, #1e1b4b 0%, #090d16 100%);
+              min-height: 100vh;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              color: #ffffff;
+              padding: 24px;
+            }
+            .card {
+              max-width: 520px;
+              width: 100%;
+              background: rgba(15, 23, 42, 0.85);
+              backdrop-filter: blur(24px);
+              -webkit-backdrop-filter: blur(24px);
+              border: 1px solid rgba(255, 255, 255, 0.1);
+              border-radius: 28px;
+              padding: 48px 36px;
+              text-align: center;
+              box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5), 0 0 40px rgba(99, 102, 241, 0.15);
+            }
+            .badge {
+              display: inline-flex;
+              align-items: center;
+              gap: 8px;
+              padding: 6px 14px;
+              border-radius: 9999px;
+              background: rgba(99, 102, 241, 0.15);
+              border: 1px solid rgba(99, 102, 241, 0.3);
+              color: #a5b4fc;
+              font-size: 12px;
+              font-weight: 700;
+              margin-bottom: 24px;
+              letter-spacing: 0.5px;
+              text-transform: uppercase;
+            }
+            .pulse-dot {
+              width: 8px;
+              height: 8px;
+              background: #10b981;
+              border-radius: 50%;
+              box-shadow: 0 0 12px #10b981;
+              animation: pulse 2s infinite;
+            }
+            @keyframes pulse {
+              0% { transform: scale(0.95); opacity: 0.8; }
+              50% { transform: scale(1.25); opacity: 1; }
+              100% { transform: scale(0.95); opacity: 0.8; }
+            }
+            .icon-box {
+              width: 72px;
+              height: 72px;
+              margin: 0 auto 20px;
+              border-radius: 22px;
+              background: linear-gradient(135deg, #4f46e5, #9333ea);
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              font-size: 34px;
+              box-shadow: 0 10px 25px -5px rgba(79, 70, 229, 0.5);
+            }
+            h1 {
+              font-size: 32px;
+              font-weight: 800;
+              margin-bottom: 8px;
+              letter-spacing: -0.5px;
+              background: linear-gradient(180deg, #ffffff 0%, #cbd5e1 100%);
+              -webkit-background-clip: text;
+              -webkit-text-fill-color: transparent;
+            }
+            .subdomain {
+              color: #818cf8;
+              font-size: 14px;
+              font-weight: 600;
+              margin-bottom: 16px;
+            }
+            p {
+              color: #94a3b8;
+              font-size: 15px;
+              line-height: 1.6;
+              margin-bottom: 30px;
+            }
+            .status-pill {
+              background: rgba(30, 41, 59, 0.7);
+              border: 1px solid rgba(255, 255, 255, 0.05);
+              border-radius: 16px;
+              padding: 14px 20px;
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              font-size: 13px;
+              color: #cbd5e1;
+            }
+            .status-text {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              font-weight: 600;
+            }
+            .footer-note {
+              margin-top: 28px;
+              font-size: 12px;
+              color: #64748b;
+              font-weight: 500;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="badge">
+              <span class="pulse-dot"></span>
+              Launching Soon
+            </div>
+            <div class="icon-box">🚀</div>
+            <h1>${matchedApp.name || 'Application'}</h1>
+            <div class="subdomain">${matchedApp.subdomain}.${matchedApp.baseDomain || 'lootops.me'}</div>
+            <p>We are currently setting up something extraordinary for <strong>${matchedApp.name || 'this app'}</strong>. Check back shortly!</p>
+            <div class="status-pill">
+              <span class="status-text">
+                <span class="pulse-dot"></span>
+                Server Online & Ready
+              </span>
+              <span style="color: #94a3b8; font-size: 12px;">Coming Soon</span>
+            </div>
+            <div class="footer-note">Powered by Lootops Cloud Hosting</div>
+          </div>
+        </body>
+        </html>
+      `);
+    }
+
+    // Case 2: Exactly 1 page exists -> automatically serve that page!
+    // Case 3: Multiple pages -> search for matching path, or if at root '/' serve index or the first page
+    let targetPage = pages.find(p => p.path === req.path || p.path === req.path.replace(/\/$/, ""));
+    
+    if (!targetPage) {
+      if (pages.length === 1) {
+        // Automatically send back/render that 1 page!
+        targetPage = pages[0];
+      } else if (req.path === '/' || req.path === '') {
+        targetPage = pages.find(p => p.path === '/index' || p.path === '/index.html' || p.path === '/') || pages[0];
       }
     }
-    // If no page matched but domain matched, return a 404
-    return res.status(404).send('<h1>404 Not Found</h1><p>The requested page was not found on this app.</p>');
+
+    if (targetPage) {
+      const type = (targetPage.type || '').toLowerCase();
+      if (type === 'html') {
+        res.setHeader('Content-Type', 'text/html');
+        return res.send(targetPage.content);
+      } else if (type === 'markdown') {
+        res.setHeader('Content-Type', 'text/html');
+        const { marked } = require('marked');
+        const htmlContent = marked.parse(targetPage.content || '');
+        return res.send(`
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>${matchedApp.name || 'App'}</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; padding: 2rem; max-width: 800px; margin: 0 auto; color: #333; }
+              h1, h2, h3, h4, h5, h6 { margin-top: 1.5em; margin-bottom: 0.5em; }
+              pre { background: #f6f8fa; padding: 16px; overflow: auto; border-radius: 6px; position: relative; }
+              code { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace; background: #f6f8fa; padding: 0.2em 0.4em; border-radius: 3px; font-size: 85%; }
+              pre code { background: transparent; padding: 0; }
+              a { color: #0969da; text-decoration: none; }
+            </style>
+          </head>
+          <body>
+            ${htmlContent}
+          </body>
+          </html>
+        `);
+      } else {
+        res.setHeader('Content-Type', 'text/plain');
+        return res.send(targetPage.content);
+      }
+    }
+
+    // 404 Fallback with styled page
+    return res.status(404).send(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <title>404 — Page Not Found</title>
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px; }
+          .card { background: #1e293b; padding: 40px; border-radius: 24px; max-width: 480px; width: 100%; border: 1px solid #334155; }
+          h1 { color: #f87171; margin-bottom: 12px; font-size: 28px; }
+          p { color: #94a3b8; font-size: 14px; margin-bottom: 24px; line-height: 1.6; }
+          a { display: inline-block; background: #3b82f6; color: #ffffff; padding: 10px 20px; border-radius: 12px; text-decoration: none; font-weight: bold; font-size: 13px; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <h1>404 — Page Not Found</h1>
+          <p>The requested path <code>${req.path}</code> was not found on <strong>${matchedApp.name}</strong>.</p>
+          <a href="/">← Return to App Home</a>
+        </div>
+      </body>
+      </html>
+    `);
   }
   next();
 });
@@ -6784,10 +6938,23 @@ app.get("/api/hosted/:subdomain", (req, res) => {
   try {
     const { subdomain } = req.params;
     const apps = appsEngine.getApps();
-    const app = apps.find(a => a.subdomain === subdomain);
+    const app = apps.find(a => 
+      a.subdomain === subdomain || 
+      `${a.subdomain}.${a.baseDomain || 'lootops.me'}` === subdomain ||
+      a.id === subdomain
+    );
     if (!app) return res.status(404).json({ error: "App not found" });
 
-    res.json({ success: true, pages: app.pages || [] });
+    res.json({ 
+      success: true, 
+      app: {
+        id: app.id,
+        name: app.name,
+        subdomain: app.subdomain,
+        baseDomain: app.baseDomain || 'lootops.me'
+      },
+      pages: app.pages || [] 
+    });
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch hosted pages" });
   }
