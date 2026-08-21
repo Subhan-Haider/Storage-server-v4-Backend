@@ -303,6 +303,9 @@ app.use((req, res, next) => {
     // Case 1: No pages hosted yet -> Render stunning "Coming Soon" page
     if (pages.length === 0) {
       res.setHeader('Content-Type', 'text/html');
+      const baseDomain = matchedApp.baseDomain || 'lootops.me';
+      const fullDomain = `${matchedApp.subdomain}.${baseDomain}`;
+      const fullUrl = `https://${fullDomain}`;
       return res.send(`
         <!DOCTYPE html>
         <html lang="en">
@@ -312,42 +315,69 @@ app.use((req, res, next) => {
           <title>${matchedApp.name || 'App'} — Coming Soon</title>
           <link rel="preconnect" href="https://fonts.googleapis.com">
           <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-          <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+          <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
           <style>
             * { box-sizing: border-box; margin: 0; padding: 0; }
             body {
               font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-              background: radial-gradient(circle at 50% 0%, #1e1b4b 0%, #090d16 100%);
+              background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 50%, #f0f9ff 100%);
               min-height: 100vh;
               display: flex;
               align-items: center;
               justify-content: center;
-              color: #ffffff;
+              color: #0f172a;
               padding: 24px;
+              position: relative;
+              overflow-x: hidden;
+            }
+            .ambient-blob-1 {
+              position: absolute;
+              top: -100px;
+              left: 50%;
+              transform: translateX(-50%);
+              width: 600px;
+              height: 350px;
+              background: radial-gradient(circle, rgba(99, 102, 241, 0.15) 0%, rgba(216, 180, 254, 0.1) 60%, transparent 100%);
+              border-radius: 50%;
+              filter: blur(50px);
+              pointer-events: none;
+            }
+            .ambient-blob-2 {
+              position: absolute;
+              bottom: -50px;
+              right: -50px;
+              width: 320px;
+              height: 320px;
+              background: radial-gradient(circle, rgba(56, 189, 248, 0.15) 0%, transparent 70%);
+              border-radius: 50%;
+              filter: blur(50px);
+              pointer-events: none;
             }
             .card {
-              max-width: 520px;
+              max-width: 540px;
               width: 100%;
-              background: rgba(15, 23, 42, 0.85);
+              background: rgba(255, 255, 255, 0.92);
               backdrop-filter: blur(24px);
               -webkit-backdrop-filter: blur(24px);
-              border: 1px solid rgba(255, 255, 255, 0.1);
-              border-radius: 28px;
+              border: 1px solid rgba(255, 255, 255, 0.8);
+              border-radius: 32px;
               padding: 48px 36px;
               text-align: center;
-              box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5), 0 0 40px rgba(99, 102, 241, 0.15);
+              box-shadow: 0 25px 70px -15px rgba(79, 70, 229, 0.12), 0 0 0 1px rgba(226, 232, 240, 0.6);
+              position: relative;
+              z-index: 10;
             }
             .badge {
               display: inline-flex;
               align-items: center;
               gap: 8px;
-              padding: 6px 14px;
+              padding: 6px 16px;
               border-radius: 9999px;
-              background: rgba(99, 102, 241, 0.15);
-              border: 1px solid rgba(99, 102, 241, 0.3);
-              color: #a5b4fc;
-              font-size: 12px;
-              font-weight: 700;
+              background: #eef2ff;
+              border: 1px solid #e0e7ff;
+              color: #4338ca;
+              font-size: 11px;
+              font-weight: 800;
               margin-bottom: 24px;
               letter-spacing: 0.5px;
               text-transform: uppercase;
@@ -357,7 +387,7 @@ app.use((req, res, next) => {
               height: 8px;
               background: #10b981;
               border-radius: 50%;
-              box-shadow: 0 0 12px #10b981;
+              box-shadow: 0 0 10px #10b981;
               animation: pulse 2s infinite;
             }
             @keyframes pulse {
@@ -366,64 +396,112 @@ app.use((req, res, next) => {
               100% { transform: scale(0.95); opacity: 0.8; }
             }
             .icon-box {
-              width: 72px;
-              height: 72px;
+              width: 76px;
+              height: 76px;
               margin: 0 auto 20px;
-              border-radius: 22px;
+              border-radius: 24px;
               background: linear-gradient(135deg, #4f46e5, #9333ea);
               display: flex;
               align-items: center;
               justify-content: center;
               font-size: 34px;
-              box-shadow: 0 10px 25px -5px rgba(79, 70, 229, 0.5);
+              box-shadow: 0 12px 28px -6px rgba(79, 70, 229, 0.35);
+              transition: transform 0.3s ease;
+            }
+            .icon-box:hover {
+              transform: scale(1.05);
             }
             h1 {
-              font-size: 32px;
-              font-weight: 800;
+              font-size: 34px;
+              font-weight: 900;
               margin-bottom: 8px;
-              letter-spacing: -0.5px;
-              background: linear-gradient(180deg, #ffffff 0%, #cbd5e1 100%);
-              -webkit-background-clip: text;
-              -webkit-text-fill-color: transparent;
+              letter-spacing: -0.8px;
+              color: #0f172a;
             }
-            .subdomain {
-              color: #818cf8;
-              font-size: 14px;
+            .subdomain-badge {
+              display: inline-flex;
+              align-items: center;
+              gap: 6px;
+              background: #f8fafc;
+              border: 1px solid #e2e8f0;
+              border-radius: 9999px;
+              padding: 6px 14px;
+              font-size: 12px;
               font-weight: 600;
-              margin-bottom: 16px;
+              color: #4f46e5;
+              margin-bottom: 18px;
+              text-decoration: none;
+            }
+            .subdomain-badge:hover {
+              background: #f1f5f9;
             }
             p {
-              color: #94a3b8;
+              color: #475569;
               font-size: 15px;
               line-height: 1.6;
-              margin-bottom: 30px;
+              margin-bottom: 28px;
+            }
+            .features-grid {
+              display: grid;
+              grid-template-columns: repeat(3, 1fr);
+              gap: 10px;
+              margin-bottom: 28px;
+              padding-top: 20px;
+              border-top: 1px solid #f1f5f9;
+            }
+            .feature-pill {
+              background: #f8fafc;
+              border: 1px solid #f1f5f9;
+              border-radius: 16px;
+              padding: 12px 8px;
+              font-size: 11px;
+              font-weight: 700;
+              color: #334155;
+            }
+            .feature-pill span {
+              display: block;
+              margin-bottom: 4px;
+              font-size: 16px;
             }
             .status-pill {
-              background: rgba(30, 41, 59, 0.7);
-              border: 1px solid rgba(255, 255, 255, 0.05);
-              border-radius: 16px;
-              padding: 14px 20px;
+              background: #ffffff;
+              border: 1px solid #e2e8f0;
+              border-radius: 18px;
+              padding: 14px 18px;
               display: flex;
               align-items: center;
               justify-content: space-between;
-              font-size: 13px;
-              color: #cbd5e1;
+              font-size: 12px;
+              color: #334155;
+              box-shadow: 0 2px 4px rgba(0,0,0,0.02);
             }
             .status-text {
               display: flex;
               align-items: center;
               gap: 8px;
-              font-weight: 600;
+              font-weight: 700;
+              color: #0f172a;
+            }
+            .status-badge {
+              background: #ecfdf5;
+              border: 1px solid #a7f3d0;
+              color: #059669;
+              font-weight: 800;
+              padding: 4px 10px;
+              border-radius: 8px;
+              font-size: 11px;
             }
             .footer-note {
-              margin-top: 28px;
+              margin-top: 24px;
               font-size: 12px;
-              color: #64748b;
-              font-weight: 500;
+              color: #94a3b8;
+              font-weight: 600;
             }
           </style>
         </head>
         <body>
+          <div class="ambient-blob-1"></div>
+          <div class="ambient-blob-2"></div>
           <div class="card">
             <div class="badge">
               <span class="pulse-dot"></span>
@@ -431,16 +509,32 @@ app.use((req, res, next) => {
             </div>
             <div class="icon-box">🚀</div>
             <h1>${matchedApp.name || 'Application'}</h1>
-            <div class="subdomain">${matchedApp.subdomain}.${matchedApp.baseDomain || 'lootops.me'}</div>
-            <p>We are currently setting up something extraordinary for <strong>${matchedApp.name || 'this app'}</strong>. Check back shortly!</p>
+            <a href="${fullUrl}" class="subdomain-badge">
+              🌐 <span>${fullDomain}</span>
+            </a>
+            <p>We are currently crafting something extraordinary for <strong>${matchedApp.name || 'this app'}</strong>. The server is online and ready for launch.</p>
+            
+            <div class="features-grid">
+              <div class="feature-pill">
+                <span>⚡</span> Edge CDN
+              </div>
+              <div class="feature-pill">
+                <span>🔒</span> SSL Secure
+              </div>
+              <div class="feature-pill">
+                <span>🟢</span> 99.9% Up
+              </div>
+            </div>
+
             <div class="status-pill">
               <span class="status-text">
                 <span class="pulse-dot"></span>
                 Server Online & Ready
               </span>
-              <span style="color: #94a3b8; font-size: 12px;">Coming Soon</span>
+              <span class="status-badge">Active</span>
             </div>
-            <div class="footer-note">Powered by Lootops Cloud Hosting</div>
+
+            <div class="footer-note">✨ Powered by Lootops Cloud Hosting</div>
           </div>
         </body>
         </html>
