@@ -65,12 +65,12 @@ let dynamicOrigins = []; // Loaded later from db.json
 
 // Dynamic CORS configuration
 app.use(cors((req, callback) => {
-  // Allow all origins for form submissions
-  if (req.path && req.path.startsWith('/api/forms/submit')) {
+  // Allow all origins for public form submissions and public app hosted/subscriber endpoints
+  if (req.path && (req.path.startsWith('/api/forms/submit') || req.path.startsWith('/api/hosted/'))) {
     return callback(null, {
       origin: true,
       credentials: true,
-      methods: ["GET", "POST", "DELETE", "PUT", "PATCH"],
+      methods: ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"],
       allowedHeaders: ["Content-Type", "x-api-key", "Authorization", "x-mfa-token"]
     });
   }
@@ -86,10 +86,10 @@ app.use(cors((req, callback) => {
         return cb(null, true);
       }
       
-      // Always allow the backend's own domain (so the setup UI works!)
+      // Always allow the backend's own domain and primary domains
       try {
           const baseUrl = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
-          if (origin === baseUrl || origin.endsWith("lootops.me")) {
+          if (origin === baseUrl || origin.endsWith("lootops.me") || origin.endsWith("subhan.tech")) {
               return cb(null, true);
           }
       } catch(e) {}
@@ -580,11 +580,19 @@ app.use((req, res, next) => {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ email })
                   });
-                  form.style.display = 'none';
-                  successBox.style.display = 'block';
+                  const data = await res.json();
+                  if (res.ok && data.success) {
+                    form.style.display = 'none';
+                    successBox.style.display = 'block';
+                  } else {
+                    btn.disabled = false;
+                    btn.innerText = 'Notify Me';
+                    alert(data.error || 'Failed to subscribe. Please try again.');
+                  }
                 } catch (err) {
-                  form.style.display = 'none';
-                  successBox.style.display = 'block';
+                  btn.disabled = false;
+                  btn.innerText = 'Notify Me';
+                  alert('Network error. Please check your connection and try again.');
                 }
               });
             }
