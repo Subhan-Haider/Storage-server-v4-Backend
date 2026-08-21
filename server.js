@@ -7867,7 +7867,36 @@ app.get("/api/watchdog/status", requireAuth, (req, res) => {
 });
 
 app.get("/api/watchdog/logs", requireAuth, (req, res) => {
-  res.json(watchdog.getWatchdogLogs(100));
+  res.json(watchdog.getWatchdogLogs(150));
+});
+
+app.post("/api/watchdog/run-cycle", requireAuth, async (req, res) => {
+  try {
+    await watchdog.runWatchdogCycle(true);
+    res.json({ success: true, message: "Watchdog check cycle completed", state: watchdog.getWatchdogState() });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to run watchdog cycle: " + err.message });
+  }
+});
+
+app.post("/api/watchdog/clear-logs", requireAuth, (req, res) => {
+  watchdog.clearWatchdogLogs();
+  res.json({ success: true, message: "Logs cleared" });
+});
+
+app.post("/api/watchdog/reset-counters", requireAuth, (req, res) => {
+  watchdog.resetRecoveryCounters();
+  res.json({ success: true, message: "Recovery counters reset", state: watchdog.getWatchdogState() });
+});
+
+app.post("/api/watchdog/test-webhook", requireAuth, (req, res) => {
+  const { url } = req.body;
+  const targetUrl = url || watchdog.getWatchdogState().config?.notificationWebhooks?.discord;
+  if (!targetUrl) {
+    return res.status(400).json({ error: "No webhook URL configured" });
+  }
+  watchdog.sendWebhookAlert(targetUrl, "🧪 Test notification from LootOps Server Watchdog! Alert delivery is working perfectly.", "info");
+  res.json({ success: true, message: "Test alert dispatched" });
 });
 
 app.post("/api/watchdog/settings", requireAuth, (req, res) => {
@@ -7891,7 +7920,11 @@ app.post("/api/watchdog/action", requireAuth, (req, res) => {
     exec("sudo reboot");
     return res.json({ success: true, message: "Reboot initiated" });
   } else if (action === "restart_service" && service) {
-    exec(`sudo systemctl restart ${service}`);
+    if (service === "cloud-backend") {
+      exec("pm2 restart cloud-backend");
+    } else {
+      exec(`sudo systemctl restart ${service}`);
+    }
     return res.json({ success: true, message: `Service ${service} restart initiated` });
   } else if (action === "update_backend") {
     const backendDir = __dirname;
