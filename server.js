@@ -6959,6 +6959,56 @@ app.get("/api/apps/backup", requireAuth, (req, res) => {
   }
 });
 
+app.get("/api/apps/backup/zip", requireAuth, (req, res) => {
+  try {
+    const backup = appsEngine.exportBackup();
+    const zipName = `lootops-all-apps-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    res.setHeader("Content-Disposition", `attachment; filename="${zipName}"`);
+    res.setHeader("Content-Type", "application/zip");
+
+    const archive = archiver("zip", { zlib: { level: 9 } });
+    archive.on("error", (err) => {
+      console.error("ZIP backup error:", err);
+      if (!res.headersSent) res.status(500).json({ error: "Failed to generate ZIP archive" });
+    });
+    archive.pipe(res);
+
+    // 1. Full Master JSON Snapshot
+    archive.append(JSON.stringify(backup, null, 2), { name: "backup_manifest.json" });
+
+    // 2. Folders & Notification settings
+    archive.append(JSON.stringify(backup.folders || [], null, 2), { name: "folders.json" });
+    archive.append(JSON.stringify(backup.notificationSettings || {}, null, 2), { name: "notification_settings.json" });
+
+    // 3. Structured app directories
+    for (const app of (backup.apps || [])) {
+      const appFolder = `apps/${app.subdomain || app.id}`;
+      archive.append(JSON.stringify(app, null, 2), { name: `${appFolder}/app.json` });
+      archive.append(JSON.stringify(app.config || {}, null, 2), { name: `${appFolder}/config.json` });
+      
+      const appCrashes = (backup.crashes || []).filter(c => c.appId === app.id);
+      archive.append(JSON.stringify(appCrashes, null, 2), { name: `${appFolder}/crashes.json` });
+
+      const appEvents = (backup.events || []).filter(e => e.appId === app.id);
+      archive.append(JSON.stringify(appEvents, null, 2), { name: `${appFolder}/events.json` });
+
+      const appDevices = (backup.devices || []).filter(d => d.appId === app.id);
+      archive.append(JSON.stringify(appDevices, null, 2), { name: `${appFolder}/devices.json` });
+
+      // Save custom HTML/CSS pages into web folder
+      for (const page of (app.pages || [])) {
+        const cleanPath = (page.path || "/index").replace(/^\//, "") || "index";
+        const filename = cleanPath.includes(".") ? cleanPath : `${cleanPath}.html`;
+        archive.append(page.content || "", { name: `${appFolder}/web/${filename}` });
+      }
+    }
+
+    archive.finalize();
+  } catch (err) {
+    res.status(500).json({ error: "Failed to create apps ZIP backup: " + err.message });
+  }
+});
+
 app.post("/api/apps/restore", requireAuth, (req, res) => {
   try {
     const { backup, mode = "merge" } = req.body;
