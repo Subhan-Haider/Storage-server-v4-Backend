@@ -221,6 +221,36 @@ async function sendDiscordAlert(title, message, emoji = "🚨", eventType = null
   }
 }
 
+global.sendAppEmailAlert = ({ to, subject, title, message, fields, appUrl }) => {
+  if (!transporter) return;
+  const emails = Array.isArray(to) ? to : [to];
+  if (emails.length === 0) return;
+
+  const mailOptions = {
+    from: process.env.SMTP_FROM || process.env.SMTP_USER,
+    to: emails.join(", "),
+    subject: `🚨 ${subject}`,
+    html: `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; padding: 30px 20px; background-color: #f1f5f9; color: #334155; text-align: center;">
+        <div style="max-width: 580px; margin: 0 auto; background-color: #ffffff; padding: 25px; border-radius: 16px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);">
+          <h2 style="color: #4f46e5; font-weight: 800; font-size: 20px; margin-top: 0;">${title}</h2>
+          <p style="color: #64748b; font-size: 15px; line-height: 1.5;">${message || ''}</p>
+          ${fields && fields.length ? `
+            <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 15px; text-align: left; margin: 20px 0;">
+              ${fields.map(f => `<p style="margin: 4px 0; font-size: 13px;"><strong style="color: #0f172a;">${f.name}:</strong> <span style="color: #475569;">${f.value}</span></p>`).join("")}
+            </div>
+          ` : ''}
+          ${appUrl ? `<a href="${appUrl}" style="display: inline-block; background-color: #4f46e5; color: #ffffff; font-weight: 600; font-size: 14px; text-decoration: none; padding: 12px 24px; border-radius: 8px; margin-top: 10px;">Open App</a>` : ''}
+        </div>
+      </div>
+    `
+  };
+
+  transporter.sendMail(mailOptions, (error) => {
+    if (error) console.error("❌ Error sending app alert email:", error);
+  });
+};
+
 // =====================
 // SYSTEM PRE-FLIGHT CHECKS (ffmpeg & sharp)
 // =====================
@@ -6850,6 +6880,67 @@ app.post("/api/apps/:appId/register-device", (req, res) => {
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// =====================
+// APP NOTIFICATION SETTINGS
+// =====================
+app.get("/api/apps/notification-settings", requireAuth, (req, res) => {
+  try {
+    const settings = appsEngine.getNotificationSettings();
+    res.json({ settings });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch notification settings: " + err.message });
+  }
+});
+
+app.post("/api/apps/notification-settings", requireAuth, (req, res) => {
+  try {
+    const { settings } = req.body;
+    const updated = appsEngine.updateNotificationSettings(settings);
+    res.json({ success: true, settings: updated });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to save notification settings: " + err.message });
+  }
+});
+
+app.post("/api/apps/test-notification", requireAuth, async (req, res) => {
+  try {
+    const { type, webhookUrl, email } = req.body;
+    if (type === "discord" || !type) {
+      const targetUrl = webhookUrl || appsEngine.getNotificationSettings().discordWebhookUrl;
+      if (!targetUrl) return res.status(400).json({ error: "No Discord webhook URL configured" });
+      const payload = {
+        embeds: [{
+          title: "🧪 LootOps App Notification Test",
+          description: "Discord alert delivery for all your hosted apps & rooms is functioning properly! You will receive crash reports, outage alerts, and updates here.",
+          color: 5793266,
+          footer: { text: "LootOps Apps & Rooms Notification Engine" },
+          timestamp: new Date().toISOString()
+        }]
+      };
+      const ok = await appsEngine.sendDiscordPayload(targetUrl, payload);
+      if (!ok) return res.status(500).json({ error: "Failed to deliver message to Discord webhook" });
+    }
+
+    if (type === "email" || (!type && email)) {
+      const targetEmail = email || appsEngine.getNotificationSettings().notificationEmails?.[0] || req.user?.email;
+      if (!targetEmail) return res.status(400).json({ error: "No target email provided" });
+      if (global.sendAppEmailAlert) {
+        global.sendAppEmailAlert({
+          to: [targetEmail],
+          subject: "LootOps App Notification Test",
+          title: "App Notification Test Successful",
+          message: "Email alert delivery for your hosted apps & crash monitoring is configured correctly.",
+          fields: [{ name: "Triggered By", value: req.user?.email || "Admin" }]
+        });
+      }
+    }
+
+    res.json({ success: true, message: "Test alert dispatched successfully" });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to dispatch test notification: " + err.message });
   }
 });
 

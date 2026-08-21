@@ -1,7 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-
+const https = require('https');
+const http = require('http');
 
 const isWindows = process.platform === 'win32';
 
@@ -53,11 +54,31 @@ function decryptData(encryptedStr) {
   }
 }
 
+const DEFAULT_NOTIFICATION_SETTINGS = {
+  discordEnabled: true,
+  discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || "",
+  emailEnabled: false,
+  notificationEmails: [process.env.ADMIN_EMAIL].filter(Boolean),
+  triggers: {
+    crashReports: true,
+    appOutages: true,
+    appRestored: true,
+    newDeployments: true
+  }
+};
+
 function ensureAppsFile() {
   const filePath = getAppsPath();
   if (!fs.existsSync(filePath)) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, encryptData({ apps: [], crashes: [], devices: [], events: [] }));
+    fs.writeFileSync(filePath, encryptData({ 
+      apps: [], 
+      crashes: [], 
+      devices: [], 
+      events: [], 
+      folders: [],
+      notificationSettings: DEFAULT_NOTIFICATION_SETTINGS 
+    }));
   }
   return filePath;
 }
@@ -70,11 +91,18 @@ function getData() {
     if (!parsed.events) parsed.events = [];
     if (!parsed.devices) parsed.devices = [];
     if (!parsed.folders) parsed.folders = [];
-    parsed.apps = parsed.apps.map(a => ({ ...a, config: a.config || {}, pages: a.pages || [] }));
+    if (!parsed.notificationSettings) parsed.notificationSettings = { ...DEFAULT_NOTIFICATION_SETTINGS };
+    parsed.apps = parsed.apps.map(a => ({ 
+      ...a, 
+      config: a.config || {}, 
+      pages: a.pages || [],
+      discordWebhookUrl: a.discordWebhookUrl || "",
+      notificationEmails: a.notificationEmails || []
+    }));
     return parsed;
   } catch (err) {
     console.error("[AppsEngine] Error reading apps:", err);
-    return { apps: [], crashes: [], devices: [] };
+    return { apps: [], crashes: [], devices: [], notificationSettings: DEFAULT_NOTIFICATION_SETTINGS };
   }
 }
 
@@ -83,13 +111,132 @@ function saveData(data) {
   fs.writeFileSync(filePath, encryptData(data));
 }
 
+// --- Notification Settings & Dispatcher ---
+
+function getNotificationSettings() {
+  const data = getData();
+  return data.notificationSettings || DEFAULT_NOTIFICATION_SETTINGS;
+}
+
+function updateNotificationSettings(settings) {
+  const data = getData();
+  data.notificationSettings = {
+    ...data.notificationSettings,
+    ...settings,
+    triggers: {
+      ...(data.notificationSettings?.triggers || DEFAULT_NOTIFICATION_SETTINGS.triggers),
+      ...(settings?.triggers || {})
+    }
+  };
+  saveData(data);
+  return data.notificationSettings;
+}
+
+function sendDiscordPayload(webhookUrl, payload) {
+  if (!webhookUrl || !webhookUrl.startsWith("http")) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      const parsedUrl = new URL(webhookUrl);
+      const client = parsedUrl.protocol === "https:" ? https : http;
+      const dataStr = JSON.stringify(payload);
+      
+      const req = client.request({
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (parsedUrl.protocol === "https:" ? 443 : 80),
+        path: parsedUrl.pathname + parsedUrl.search,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(dataStr)
+        }
+      }, (res) => {
+        resolve(res.statusCode >= 200 && res.statusCode < 300);
+      });
+      
+      req.on("error", (err) => {
+        console.error("[Apps Notification] Discord error:", err.message);
+        resolve(false);
+      });
+      req.write(dataStr);
+      req.end();
+    } catch (e) {
+      console.error("[Apps Notification] Discord dispatch error:", e.message);
+      resolve(false);
+    }
+  });
+}
+
+async function dispatchAppNotification(appId, eventType, { title, description, fields = [], severity = "warning", color = null }) {
+  const data = getData();
+  const settings = data.notificationSettings || DEFAULT_NOTIFICATION_SETTINGS;
+  
+  // Check trigger preference
+  if (settings.triggers && settings.triggers[eventType] === false) {
+    return { sent: false, reason: "Trigger disabled in settings" };
+  }
+
+  const app = (appId && data.apps.find(a => a.id === appId)) || null;
+  const appName = app ? app.name : (appId || "Global App Service");
+  const appUrl = app ? `https://${app.subdomain}.${app.baseDomain || 'lootops.me'}` : "";
+
+  const embedColor = color || (severity === "critical" ? 15548997 : severity === "error" ? 15158332 : severity === "success" ? 3066993 : 5793266);
+
+  const discordPayload = {
+    embeds: [{
+      title: `📱 ${appName}: ${title}`,
+      description: description || "",
+      url: appUrl || undefined,
+      color: embedColor,
+      fields: [
+        ...(appUrl ? [{ name: "🌐 App URL", value: `[${appUrl}](${appUrl})`, inline: true }] : []),
+        ...fields
+      ],
+      footer: {
+        text: `LootOps Apps & Rooms Notification Engine • ${new Date().toLocaleString()}`
+      },
+      timestamp: new Date().toISOString()
+    }]
+  };
+
+  // 1. Send to Global Discord Webhook if enabled
+  if (settings.discordEnabled && settings.discordWebhookUrl) {
+    sendDiscordPayload(settings.discordWebhookUrl, discordPayload).catch(() => {});
+  }
+
+  // 2. Send to App-specific Discord Webhook if configured and different from global
+  if (app && app.discordWebhookUrl && app.discordWebhookUrl !== settings.discordWebhookUrl) {
+    sendDiscordPayload(app.discordWebhookUrl, discordPayload).catch(() => {});
+  }
+
+  // 3. Send Email Notification if enabled
+  if (settings.emailEnabled && (settings.notificationEmails?.length || app?.notificationEmails?.length)) {
+    const recipients = Array.from(new Set([
+      ...(settings.notificationEmails || []),
+      ...(app?.notificationEmails || [])
+    ])).filter(Boolean);
+
+    if (recipients.length > 0 && global.sendAppEmailAlert) {
+      global.sendAppEmailAlert({
+        to: recipients,
+        subject: `[${severity.toUpperCase()}] ${appName}: ${title}`,
+        title: `${appName}: ${title}`,
+        message: description,
+        fields,
+        appUrl
+      });
+    }
+  }
+
+  return { sent: true };
+}
+
 // --- App Management ---
 
 function getApps() {
   return getData().apps;
 }
 
-function createApp(name, subdomain, baseDomain, customId = null, folderId = null) {
+function createApp(name, subdomain, baseDomain, customId = null, folderId = null, discordWebhookUrl = "", notificationEmails = []) {
   const data = getData();
   const apiKey = crypto.randomBytes(32).toString('hex');
   const newApp = {
@@ -99,6 +246,8 @@ function createApp(name, subdomain, baseDomain, customId = null, folderId = null
     baseDomain: baseDomain || 'lootops.me',
     apiKey,
     folderId,
+    discordWebhookUrl: discordWebhookUrl || "",
+    notificationEmails: Array.isArray(notificationEmails) ? notificationEmails : [],
     createdAt: new Date().toISOString()
   };
   data.apps.push(newApp);
@@ -192,7 +341,6 @@ function updateFolder(folderId, name) {
 function deleteFolder(folderId) {
   const data = getData();
   data.folders = data.folders.filter(f => f.id !== folderId);
-  // Optional: Move apps in this folder to root
   data.apps.forEach(app => {
     if (app.folderId === folderId) {
       app.folderId = null;
@@ -232,25 +380,16 @@ function addCrashReport(appId, errorLog, deviceInfo) {
   data.crashes.push(report);
   saveData(data);
   
-  // Fire Discord Webhook if configured
-  const app = data.apps.find(a => a.id === appId);
-  if (app && app.discordWebhookUrl) {
-    fetch(app.discordWebhookUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        embeds: [{
-          title: `🚨 New Crash Report: ${app.name}`,
-          color: 16711680,
-          fields: [
-            { name: "Device Info", value: deviceInfo || "Unknown Device" },
-            { name: "Error Log", value: `\`\`\`\n${(errorLog || "Unknown error").substring(0, 1000)}\n\`\`\`` }
-          ],
-          timestamp: report.timestamp
-        }]
-      })
-    }).catch(err => console.error("[Discord Webhook] Failed to send crash alert:", err.message));
-  }
+  // Dispatch notification via discord & email
+  dispatchAppNotification(appId, 'crashReports', {
+    title: "🚨 Unhandled Crash Detected",
+    description: `A new unhandled crash occurred on client device.`,
+    severity: "critical",
+    fields: [
+      { name: "Device Info", value: `\`${deviceInfo || "Unknown Device"}\``, inline: true },
+      { name: "Error Snippet", value: `\`\`\`\n${(errorLog || "Unknown error").substring(0, 800)}\n\`\`\`` }
+    ]
+  }).catch(err => console.error("[AppsEngine] Failed to dispatch crash alert:", err.message));
   
   return report;
 }
@@ -281,7 +420,7 @@ function logAppEvent(appId, eventName, deviceInfo) {
   return event;
 }
 
-// --- Notifications (FCM) ---
+// --- Notifications (FCM / WebSocket) ---
 
 function getDevices(appId) {
   const data = getData();
@@ -346,5 +485,9 @@ module.exports = {
   getDevices,
   registerDevice,
   deleteDevice,
-  sendNotification
+  sendNotification,
+  getNotificationSettings,
+  updateNotificationSettings,
+  dispatchAppNotification,
+  sendDiscordPayload
 };

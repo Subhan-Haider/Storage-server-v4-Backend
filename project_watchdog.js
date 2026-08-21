@@ -115,6 +115,20 @@ async function runWatchdogCycle() {
           project.isOnline = true;
           dbUpdated = true;
           appendDeploymentLog(projectId, `Project is back online.`, "success");
+
+          try {
+            const appsEngine = require("./apps_engine");
+            appsEngine.dispatchAppNotification(projectId, "appRestored", {
+              title: "🟢 Service Restored",
+              description: `Project "${project.name || projectId}" is back online and responding normally (${result.latency}ms).`,
+              severity: "success",
+              fields: [
+                { name: "Port", value: `${project.port || "N/A"}`, inline: true },
+                { name: "Response Latency", value: `${result.latency}ms`, inline: true }
+              ]
+            }).catch(() => {});
+          } catch(e) {}
+
         } else if (project.isOnline === undefined) {
           project.isOnline = true;
           dbUpdated = true;
@@ -125,7 +139,18 @@ async function runWatchdogCycle() {
           dbUpdated = true;
           appendDeploymentLog(projectId, `Project went offline! Uptime ping failed.`, "error");
           
-          // TODO: Trigger email/discord alert here if configured
+          try {
+            const appsEngine = require("./apps_engine");
+            appsEngine.dispatchAppNotification(projectId, "appOutages", {
+              title: "🔴 Service Outage Detected",
+              description: `Project "${project.name || projectId}" is down! Local port ping failed.`,
+              severity: "critical",
+              fields: [
+                { name: "Port", value: `${project.port || "N/A"}`, inline: true },
+                { name: "Status", value: "Unreachable", inline: true }
+              ]
+            }).catch(() => {});
+          } catch(e) {}
         }
       }
     }
