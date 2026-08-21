@@ -7330,7 +7330,7 @@ app.get("/api/apps/backup", requireAuth, (req, res) => {
 app.get("/api/apps/backup/zip", requireAuth, (req, res) => {
   try {
     const backup = appsEngine.exportBackup();
-    const zipName = `lootops-all-apps-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    const zipName = `lootops-all-apps-full-archive-${new Date().toISOString().slice(0, 10)}.zip`;
     res.setHeader("Content-Disposition", `attachment; filename="${zipName}"`);
     res.setHeader("Content-Type", "application/zip");
 
@@ -7353,7 +7353,7 @@ app.get("/api/apps/backup/zip", requireAuth, (req, res) => {
     archive.append(JSON.stringify(backup.folders || [], null, 2), { name: "folders.json" });
     archive.append(JSON.stringify(backup.notificationSettings || {}, null, 2), { name: "notification_settings.json" });
 
-    // 3. Structured app directories
+    // 3. Structured app directories with ALL HTML, CSS, JS, and subscribers
     for (const app of (backup.apps || [])) {
       const folderKey = (app.subdomain || app.id || "app").replace(/[^a-zA-Z0-9_-]/g, "_");
       const appFolder = `apps/${folderKey}`;
@@ -7369,11 +7369,45 @@ app.get("/api/apps/backup/zip", requireAuth, (req, res) => {
       const appDevices = (backup.devices || []).filter(d => d.appId === app.id);
       archive.append(JSON.stringify(appDevices, null, 2), { name: `${appFolder}/devices.json` });
 
+      const appSubscribers = (backup.subscribers || []).filter(s => s.appId === app.id);
+      archive.append(JSON.stringify(appSubscribers, null, 2), { name: `${appFolder}/subscribers.json` });
+      if (appSubscribers.length > 0) {
+        const csvRows = ["Email,SubscribedAt,IP", ...appSubscribers.map(s => `"${s.email}","${s.createdAt || ''}","${s.ip || ''}"`)].join("\n");
+        archive.append(csvRows, { name: `${appFolder}/subscribers.csv` });
+      }
+
       // Save custom HTML/CSS pages into web folder
       for (const page of (app.pages || [])) {
-        const cleanPath = (page.path || "/index").replace(/^\//, "").replace(/[^a-zA-Z0-9._-]/g, "_") || "index";
-        const filename = cleanPath.includes(".") ? cleanPath : `${cleanPath}.html`;
-        archive.append(String(page.content || ""), { name: `${appFolder}/web/${filename}` });
+        const cleanSlug = (page.slug || "index").replace(/^\//, "").replace(/[^a-zA-Z0-9._-]/g, "_") || "index";
+        
+        // Save standalone HTML
+        if (page.html || page.content) {
+          archive.append(String(page.html || page.content || ""), { name: `${appFolder}/web/${cleanSlug}.html` });
+        }
+        // Save CSS if separate
+        if (page.css) {
+          archive.append(String(page.css), { name: `${appFolder}/web/${cleanSlug}.css` });
+        }
+        // Save JS if separate
+        if (page.js) {
+          archive.append(String(page.js), { name: `${appFolder}/web/${cleanSlug}.js` });
+        }
+
+        // Full bundled standalone page (with styles and scripts injected)
+        const fullBundled = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${page.title || app.name || "App Page"}</title>
+  ${page.css ? `<style>\n${page.css}\n</style>` : ''}
+</head>
+<body>
+  ${page.html || page.content || ''}
+  ${page.js ? `<script>\n${page.js}\n</script>` : ''}
+</body>
+</html>`;
+        archive.append(fullBundled, { name: `${appFolder}/full-pages/${cleanSlug}.standalone.html` });
       }
     }
 
@@ -8045,6 +8079,65 @@ app.get("/api/deployments/export-backup", requireAuth, (req, res) => {
   res.setHeader("Content-Disposition", `attachment; filename="deployments_backup_${new Date().toISOString().split('T')[0]}.json"`);
   res.setHeader("Content-Type", "application/json");
   res.json(backup);
+});
+
+app.get("/api/deployments/export-zip", requireAuth, (req, res) => {
+  try {
+    const backup = deploymentEngine.exportAllProjectsBackup();
+    const zipName = `lootops-all-deployments-full-archive-${new Date().toISOString().slice(0, 10)}.zip`;
+    res.setHeader("Content-Disposition", `attachment; filename="${zipName}"`);
+    res.setHeader("Content-Type", "application/zip");
+
+    const zipOptions = { zlib: { level: 9 } };
+    const archive = typeof archiver === "function" 
+      ? archiver("zip", zipOptions) 
+      : (archiver.ZipArchive ? new archiver.ZipArchive(zipOptions) : archiver.create("zip", zipOptions));
+
+    archive.on("error", (err) => {
+      console.error("Deployments ZIP error:", err);
+      if (!res.headersSent) res.status(500).json({ error: "Failed to create deployments archive: " + err.message });
+    });
+
+    archive.pipe(res);
+
+    // 1. Projects Manifest & Global Settings
+    archive.append(JSON.stringify(backup, null, 2), { name: "projects_manifest.json" });
+    archive.append(JSON.stringify(backup.globalSettings || {}, null, 2), { name: "global_settings.json" });
+
+    // 2. Archive each project's directory, source files, HTML, raw files, configs
+    for (const proj of (backup.projects || [])) {
+      const projFolder = `projects/${(proj.name || proj.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+      archive.append(JSON.stringify(proj, null, 2), { name: `${projFolder}/project_config.json` });
+
+      if (proj.env && Object.keys(proj.env).length > 0) {
+        const envStr = Object.entries(proj.env).map(([k, v]) => `${k}=${v}`).join("\n");
+        archive.append(envStr, { name: `${projFolder}/.env.backup` });
+      }
+
+      if (proj.rawContent) {
+        archive.append(String(proj.rawContent), { name: `${projFolder}/index.html` });
+      }
+
+      // Check physical files in APPS_DIR
+      const physicalDir = path.join(deploymentEngine.APPS_DIR, proj.id);
+      if (fs.existsSync(physicalDir) && fs.statSync(physicalDir).isDirectory()) {
+        archive.directory(physicalDir, `${projFolder}/src`, (entry) => {
+          // Exclude bulky node_modules and .git
+          if (entry.name.includes("node_modules") || entry.name.includes(".git") || entry.name.includes(".next/cache")) {
+            return false;
+          }
+          return entry;
+        });
+      }
+    }
+
+    archive.finalize();
+  } catch (err) {
+    console.error("Deployments ZIP fatal error:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Failed to create deployments ZIP archive: " + err.message });
+    }
+  }
 });
 
 app.post("/api/deployments/import-backup", requireAuth, (req, res) => {
