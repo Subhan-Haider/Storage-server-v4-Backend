@@ -8003,6 +8003,60 @@ app.post("/api/deployments/rollback/:id", requireAuth, async (req, res) => {
   }
 });
 
+// Global Deployment Settings & Bulk Actions
+app.get("/api/deployments/global-settings", requireAuth, (req, res) => {
+  res.json(deploymentEngine.readGlobalSettings());
+});
+
+app.post("/api/deployments/global-settings", requireAuth, (req, res) => {
+  const updated = deploymentEngine.writeGlobalSettings(req.body);
+  res.json({ success: true, settings: updated });
+});
+
+app.post("/api/deployments/restart-all", requireAuth, async (req, res) => {
+  try {
+    const result = await deploymentEngine.restartAllRunningProjects();
+    res.json({ success: true, ...result });
+  } catch(e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.post("/api/deployments/stop-all", requireAuth, async (req, res) => {
+  try {
+    const result = await deploymentEngine.stopAllProjects();
+    res.json({ success: true, ...result });
+  } catch(e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.post("/api/deployments/clean-cache", requireAuth, async (req, res) => {
+  try {
+    const result = await deploymentEngine.cleanBuildCache();
+    res.json({ success: true, ...result });
+  } catch(e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.get("/api/deployments/export-backup", requireAuth, (req, res) => {
+  const backup = deploymentEngine.exportAllProjectsBackup();
+  res.setHeader("Content-Disposition", `attachment; filename="deployments_backup_${new Date().toISOString().split('T')[0]}.json"`);
+  res.setHeader("Content-Type", "application/json");
+  res.json(backup);
+});
+
+app.post("/api/deployments/import-backup", requireAuth, (req, res) => {
+  try {
+    const { backup, mode } = req.body;
+    const result = deploymentEngine.importProjectsBackup(backup, mode || "merge");
+    res.json({ success: true, ...result });
+  } catch(e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
 // Logs endpoint via SSE
 app.get("/api/deployments/logs/:id", (req, res) => {
   const { id } = req.params;

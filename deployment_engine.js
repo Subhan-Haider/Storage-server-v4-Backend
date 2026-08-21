@@ -22,9 +22,52 @@ function cpr(src, dest) {
 const UPLOAD_PATH = process.env.UPLOAD_PATH || "/var/www/storage/uploads";
 const DEPLOYMENTS_DIR = process.env.DEPLOYMENTS_DIR || (isWindows ? path.join(UPLOAD_PATH, "Websites") : "/var/www/storage/Websites");
 const PROJECTS_DB_PATH = path.join(DEPLOYMENTS_DIR, "projects.json");
+const GLOBAL_SETTINGS_PATH = path.join(DEPLOYMENTS_DIR, "global_settings.json");
 const LOGS_DIR = path.join(DEPLOYMENTS_DIR, "logs");
 const BACKUPS_DIR = path.join(DEPLOYMENTS_DIR, "backups");
 const APPS_DIR = process.env.WEBSITES_PATH || "/var/www/storage/Websites";
+
+const DEFAULT_GLOBAL_SETTINGS = {
+  defaultBaseDomain: "subhan.tech",
+  defaultRuntime: "node",
+  defaultNodeVersion: "20",
+  defaultPortRangeStart: 3000,
+  defaultPortRangeEnd: 4999,
+  autoDeployOnPush: true,
+  autoRestartOnCrash: true,
+  buildTimeoutMinutes: 10,
+  globalEnv: {
+    NODE_ENV: "production"
+  },
+  notifications: {
+    discordWebhook: "",
+    notifyOnSuccess: true,
+    notifyOnFailure: true,
+    notifyOnCrash: true
+  }
+};
+
+function readGlobalSettings() {
+  if (!fs.existsSync(GLOBAL_SETTINGS_PATH)) {
+    return DEFAULT_GLOBAL_SETTINGS;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(GLOBAL_SETTINGS_PATH, "utf8"));
+    return {
+      ...DEFAULT_GLOBAL_SETTINGS,
+      ...raw,
+      globalEnv: { ...DEFAULT_GLOBAL_SETTINGS.globalEnv, ...(raw.globalEnv || {}) },
+      notifications: { ...DEFAULT_GLOBAL_SETTINGS.notifications, ...(raw.notifications || {}) }
+    };
+  } catch (e) {
+    return DEFAULT_GLOBAL_SETTINGS;
+  }
+}
+
+function writeGlobalSettings(settings) {
+  fs.writeFileSync(GLOBAL_SETTINGS_PATH, JSON.stringify(settings, null, 2));
+  return settings;
+}
 
 // Ensure directories exist
 if (!fs.existsSync(DEPLOYMENTS_DIR)) fs.mkdirSync(DEPLOYMENTS_DIR, { recursive: true });
@@ -784,10 +827,101 @@ async function rollbackProject(projectId) {
   await executeCommand(`pm2 restart ${projectId} --update-env`, workingDir, projectId);
   updateProject(projectId, { status: "running" });
   appendLog(projectId, `Rollback successful!`, "success");
+async function restartAllRunningProjects() {
+  const projects = readProjects();
+  const running = projects.filter(p => p.status === "running");
+  const results = [];
+  for (const project of running) {
+    try {
+      if (project.framework === "docker" || project.framework === "docker-compose") {
+        await executeCommand(`docker restart storage-project-${project.id}`, os.tmpdir(), project.id).catch(() => {});
+      } else {
+        await executeCommand(`pm2 restart ${project.id}`, os.tmpdir(), project.id).catch(() => {});
+      }
+      results.push({ id: project.id, name: project.name, success: true });
+    } catch (err) {
+      results.push({ id: project.id, name: project.name, success: false, error: err.message });
+    }
+  }
+  return { restartedCount: results.filter(r => r.success).length, total: running.length, results };
+}
+
+async function stopAllProjects() {
+  const projects = readProjects();
+  const running = projects.filter(p => p.status === "running");
+  for (const project of running) {
+    await stopProject(project.id).catch(() => {});
+  }
+  return { stoppedCount: running.length };
+}
+
+async function cleanBuildCache() {
+  let cleanedLogs = 0;
+  if (fs.existsSync(LOGS_DIR)) {
+    const files = fs.readdirSync(LOGS_DIR);
+    for (const f of files) {
+      try {
+        const fp = path.join(LOGS_DIR, f);
+        fs.writeFileSync(fp, "");
+        cleanedLogs++;
+      } catch {}
+    }
+  }
+  try {
+    await executeCommand(`docker image prune -f`, os.tmpdir(), "global-clean").catch(() => {});
+  } catch {}
+  return { cleanedLogs, message: "Build cache and logs purged successfully" };
+}
+
+function exportAllProjectsBackup() {
+  const projects = readProjects();
+  const globalSettings = readGlobalSettings();
+  return {
+    version: "2.0",
+    app: "LootOps Deployments",
+    exportedAt: new Date().toISOString(),
+    projectCount: projects.length,
+    globalSettings,
+    projects
+  };
+}
+
+function importProjectsBackup(backup, mode = "merge") {
+  if (!backup || !Array.isArray(backup.projects)) {
+    throw new Error("Invalid backup format: missing projects array");
+  }
+  const existing = mode === "overwrite" ? [] : readProjects();
+  let added = 0;
+  let updated = 0;
+
+  for (const proj of backup.projects) {
+    const idx = existing.findIndex(p => p.id === proj.id || (p.name && p.name.toLowerCase() === proj.name?.toLowerCase()));
+    if (idx !== -1) {
+      existing[idx] = { ...existing[idx], ...proj, updatedAt: new Date().toISOString() };
+      updated++;
+    } else {
+      existing.push({
+        ...proj,
+        id: proj.id || crypto.randomUUID(),
+        status: "idle",
+        createdAt: proj.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+      added++;
+    }
+  }
+
+  writeProjects(existing);
+  if (backup.globalSettings) {
+    writeGlobalSettings(backup.globalSettings);
+  }
+
+  return { added, updated, total: existing.length };
 }
 
 module.exports = {
   readProjects,
+  writeProjects,
   getProject,
   createProject,
   updateProject,
@@ -797,6 +931,13 @@ module.exports = {
   rollbackProject,
   checkPortAvailability,
   sanitizeRepoUrl,
+  readGlobalSettings,
+  writeGlobalSettings,
+  restartAllRunningProjects,
+  stopAllProjects,
+  cleanBuildCache,
+  exportAllProjectsBackup,
+  importProjectsBackup,
   LOGS_DIR,
   DEPLOYMENTS_DIR,
   APPS_DIR
