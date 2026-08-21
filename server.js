@@ -8451,6 +8451,76 @@ app.post("/api/github/webhook/setup", requireAuth, async (req, res) => {
   }
 });
 
+app.post("/api/github/create-repo-from-html", requireAuth, async (req, res) => {
+  try {
+    let { repoName, description, isPrivate, htmlContent, projectId } = req.body;
+    let files = [];
+
+    if (projectId) {
+      const proj = deploymentEngine.getProject(projectId);
+      if (!proj) return res.status(404).json({ error: "Project not found" });
+      if (!repoName) repoName = proj.name;
+      if (!htmlContent && proj.rawContent) htmlContent = proj.rawContent;
+
+      const physicalDir = path.join(deploymentEngine.APPS_DIR, projectId);
+      if (fs.existsSync(physicalDir) && fs.statSync(physicalDir).isDirectory()) {
+        const collectFiles = (dir, prefix = "") => {
+          const items = fs.readdirSync(dir);
+          for (const item of items) {
+            if (item === ".git" || item === "node_modules") continue;
+            const fullPath = path.join(dir, item);
+            const relPath = prefix ? `${prefix}/${item}` : item;
+            if (fs.statSync(fullPath).isDirectory()) {
+              collectFiles(fullPath, relPath);
+            } else {
+              try {
+                const content = fs.readFileSync(fullPath, "utf8");
+                files.push({ path: relPath, content });
+              } catch {}
+            }
+          }
+        };
+        collectFiles(physicalDir);
+      }
+    }
+
+    const result = await githubIntegrations.createRepoWithFiles({
+      repoName,
+      description: description || `Repository for ${repoName} created via LootOps`,
+      isPrivate: Boolean(isPrivate),
+      files,
+      htmlContent: htmlContent || "<!DOCTYPE html>\n<html>\n<head><title>Deployed with LootOps</title></head>\n<body>\n  <h1>Welcome</h1>\n</body>\n</html>"
+    });
+
+    let updatedProject = null;
+    if (projectId) {
+      updatedProject = deploymentEngine.updateProject(projectId, {
+        repository: result.repoUrl,
+        branch: result.branch,
+        framework: "static"
+      });
+      try {
+        const proto = req.headers['x-forwarded-proto'] || (req.headers.host && req.headers.host.includes('localhost') ? 'http' : 'https');
+        const host = req.headers['x-forwarded-host'] || req.headers.host;
+        const webhookUrl = `${proto}://${host}/api/deployments/webhook/${projectId}`;
+        await githubIntegrations.createGithubWebhook(result.repoFullName, webhookUrl);
+      } catch (hookErr) {
+        console.warn("Auto-webhook setup warning:", hookErr.message);
+      }
+    }
+
+    res.json({
+      success: true,
+      message: `Created GitHub repository ${result.repoFullName} and pushed HTML files!`,
+      ...result,
+      project: updatedProject
+    });
+  } catch (err) {
+    console.error("Create repo from HTML error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.get("/api/github/login", (req, res) => {
   const clientId = process.env.GITHUB_CLIENT_ID;
   if (!clientId) {

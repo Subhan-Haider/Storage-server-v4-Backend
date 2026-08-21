@@ -183,6 +183,104 @@ async function scanGithubRepo(repoFullName, branch = "main", rootDir = "") {
   }
 }
 
+async function createRepoWithFiles({ repoName, description = "", isPrivate = false, files = [], htmlContent = "" }) {
+  const token = getGithubToken() || process.env.GITHUB_PAT;
+  if (!token) throw new Error("GitHub is not connected. Please connect your GitHub account first.");
+
+  // 1. Get authenticated user login
+  const userRes = await axios.get("https://api.github.com/user", {
+    headers: {
+      Authorization: `token ${token}`,
+      Accept: "application/vnd.github.v3+json"
+    }
+  });
+  const username = userRes.data.login;
+
+  // 2. Sanitize repository name
+  let cleanName = (repoName || "html-project").replace(/[^a-zA-Z0-9._-]/g, "-").replace(/^-+|-+$/g, "").toLowerCase();
+  if (!cleanName) cleanName = `html-app-${Date.now()}`;
+
+  // 3. Create repository on GitHub
+  let repo;
+  try {
+    const createRes = await axios.post("https://api.github.com/user/repos", {
+      name: cleanName,
+      description: description || "Deployed via LootOps Storage Cloud",
+      private: Boolean(isPrivate),
+      auto_init: true
+    }, {
+      headers: {
+        Authorization: `token ${token}`,
+        Accept: "application/vnd.github.v3+json"
+      }
+    });
+    repo = createRes.data;
+  } catch (err) {
+    const ghError = err.response?.data?.message || err.message;
+    if (ghError.includes("name already exists")) {
+      cleanName = `${cleanName}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const retryRes = await axios.post("https://api.github.com/user/repos", {
+        name: cleanName,
+        description: description || "Deployed via LootOps Storage Cloud",
+        private: Boolean(isPrivate),
+        auto_init: true
+      }, {
+        headers: {
+          Authorization: `token ${token}`,
+          Accept: "application/vnd.github.v3+json"
+        }
+      });
+      repo = retryRes.data;
+    } else {
+      throw new Error(`Failed to create GitHub repository: ${ghError}`);
+    }
+  }
+
+  const branch = repo.default_branch || "main";
+
+  // 4. Prepare file list
+  const filesToCommit = [...files];
+  if (htmlContent && !filesToCommit.some(f => f.path === "index.html")) {
+    filesToCommit.push({ path: "index.html", content: htmlContent });
+  }
+
+  if (filesToCommit.length === 0) {
+    filesToCommit.push({ path: "index.html", content: "<!DOCTYPE html>\n<html>\n<head><title>Deployed with LootOps</title></head>\n<body>\n  <h1>Welcome</h1>\n</body>\n</html>" });
+  }
+
+  // Small delay to allow GitHub repository initialization
+  await new Promise(r => setTimeout(r, 1200));
+
+  // 5. Commit each file to the new repo
+  for (const f of filesToCommit) {
+    try {
+      const contentBase64 = Buffer.from(f.content, "utf8").toString("base64");
+      await axios.put(`https://api.github.com/repos/${repo.full_name}/contents/${f.path}`, {
+        message: `Add ${f.path} via LootOps`,
+        content: contentBase64,
+        branch
+      }, {
+        headers: {
+          Authorization: `token ${token}`,
+          Accept: "application/vnd.github.v3+json"
+        }
+      });
+    } catch (commitErr) {
+      console.error(`Failed to commit file ${f.path}:`, commitErr.response?.data || commitErr.message);
+    }
+  }
+
+  return {
+    success: true,
+    repoName: repo.name,
+    repoFullName: repo.full_name,
+    repoUrl: repo.clone_url,
+    htmlUrl: repo.html_url,
+    branch,
+    isPrivate: repo.private
+  };
+}
+
 module.exports = {
   getGithubToken,
   saveGithubToken,
@@ -190,5 +288,6 @@ module.exports = {
   fetchGithubBranches,
   exchangeCodeForToken,
   createGithubWebhook,
-  scanGithubRepo
+  scanGithubRepo,
+  createRepoWithFiles
 };
