@@ -6966,11 +6966,16 @@ app.get("/api/apps/backup/zip", requireAuth, (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="${zipName}"`);
     res.setHeader("Content-Type", "application/zip");
 
-    const archive = archiver("zip", { zlib: { level: 9 } });
+    const zipOptions = { zlib: { level: 9 } };
+    const archive = typeof archiver === "function" 
+      ? archiver("zip", zipOptions) 
+      : (archiver.ZipArchive ? new archiver.ZipArchive(zipOptions) : archiver.create("zip", zipOptions));
+
     archive.on("error", (err) => {
       console.error("ZIP backup error:", err);
-      if (!res.headersSent) res.status(500).json({ error: "Failed to generate ZIP archive" });
+      if (!res.headersSent) res.status(500).json({ error: "Failed to generate ZIP archive: " + err.message });
     });
+
     archive.pipe(res);
 
     // 1. Full Master JSON Snapshot
@@ -6982,7 +6987,8 @@ app.get("/api/apps/backup/zip", requireAuth, (req, res) => {
 
     // 3. Structured app directories
     for (const app of (backup.apps || [])) {
-      const appFolder = `apps/${app.subdomain || app.id}`;
+      const folderKey = (app.subdomain || app.id || "app").replace(/[^a-zA-Z0-9_-]/g, "_");
+      const appFolder = `apps/${folderKey}`;
       archive.append(JSON.stringify(app, null, 2), { name: `${appFolder}/app.json` });
       archive.append(JSON.stringify(app.config || {}, null, 2), { name: `${appFolder}/config.json` });
       
@@ -6997,15 +7003,18 @@ app.get("/api/apps/backup/zip", requireAuth, (req, res) => {
 
       // Save custom HTML/CSS pages into web folder
       for (const page of (app.pages || [])) {
-        const cleanPath = (page.path || "/index").replace(/^\//, "") || "index";
+        const cleanPath = (page.path || "/index").replace(/^\//, "").replace(/[^a-zA-Z0-9._-]/g, "_") || "index";
         const filename = cleanPath.includes(".") ? cleanPath : `${cleanPath}.html`;
-        archive.append(page.content || "", { name: `${appFolder}/web/${filename}` });
+        archive.append(String(page.content || ""), { name: `${appFolder}/web/${filename}` });
       }
     }
 
     archive.finalize();
   } catch (err) {
-    res.status(500).json({ error: "Failed to create apps ZIP backup: " + err.message });
+    console.error("ZIP backup fatal error:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Failed to create apps ZIP backup: " + err.message });
+    }
   }
 });
 
