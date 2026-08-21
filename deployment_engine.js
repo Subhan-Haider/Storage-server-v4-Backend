@@ -827,6 +827,8 @@ async function rollbackProject(projectId) {
   await executeCommand(`pm2 restart ${projectId} --update-env`, workingDir, projectId);
   updateProject(projectId, { status: "running" });
   appendLog(projectId, `Rollback successful!`, "success");
+}
+
 async function restartAllRunningProjects() {
   const projects = readProjects();
   const running = projects.filter(p => p.status === "running");
