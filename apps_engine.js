@@ -463,6 +463,108 @@ async function sendNotification(appId, title, body, targetToken = null) {
   return { success: false, message: "WebSocket server not running" };
 }
 
+// --- Backup & Restore ---
+
+function exportBackup() {
+  const data = getData();
+  return {
+    version: "1.0",
+    exportedAt: new Date().toISOString(),
+    apps: data.apps || [],
+    folders: data.folders || [],
+    crashes: data.crashes || [],
+    events: data.events || [],
+    devices: data.devices || [],
+    notificationSettings: data.notificationSettings || DEFAULT_NOTIFICATION_SETTINGS
+  };
+}
+
+function importBackup(backup, mode = "merge") {
+  if (!backup || (!Array.isArray(backup.apps) && !Array.isArray(backup.folders))) {
+    throw new Error("Invalid backup format: missing apps or folders array");
+  }
+
+  const currentData = getData();
+  const backupApps = Array.isArray(backup.apps) ? backup.apps : [];
+  const backupFolders = Array.isArray(backup.folders) ? backup.folders : [];
+  const backupCrashes = Array.isArray(backup.crashes) ? backup.crashes : [];
+  const backupEvents = Array.isArray(backup.events) ? backup.events : [];
+  const backupDevices = Array.isArray(backup.devices) ? backup.devices : [];
+
+  let restoredCount = 0;
+  let updatedCount = 0;
+  let foldersRestored = 0;
+
+  if (mode === "overwrite") {
+    currentData.apps = backupApps;
+    currentData.folders = backupFolders;
+    currentData.crashes = backupCrashes;
+    currentData.events = backupEvents;
+    currentData.devices = backupDevices;
+    if (backup.notificationSettings) {
+      currentData.notificationSettings = backup.notificationSettings;
+    }
+    saveData(currentData);
+    return {
+      mode: "overwrite",
+      totalApps: currentData.apps.length,
+      totalFolders: currentData.folders.length
+    };
+  }
+
+  // "merge" mode: Do not delete ANY existing app. Restore missing apps or update matching apps.
+  for (const bFolder of backupFolders) {
+    const existingIdx = currentData.folders.findIndex(f => f.id === bFolder.id);
+    if (existingIdx === -1) {
+      currentData.folders.push(bFolder);
+      foldersRestored++;
+    } else {
+      currentData.folders[existingIdx] = { ...currentData.folders[existingIdx], ...bFolder };
+    }
+  }
+
+  for (const bApp of backupApps) {
+    const existingIdx = currentData.apps.findIndex(a => a.id === bApp.id || (a.subdomain === bApp.subdomain && a.baseDomain === bApp.baseDomain));
+    if (existingIdx === -1) {
+      currentData.apps.push(bApp);
+      restoredCount++;
+    } else {
+      const existing = currentData.apps[existingIdx];
+      currentData.apps[existingIdx] = {
+        ...existing,
+        ...bApp,
+        config: Object.keys(existing.config || {}).length > 0 ? existing.config : (bApp.config || {}),
+        pages: (existing.pages && existing.pages.length > 0) ? existing.pages : (bApp.pages || [])
+      };
+      updatedCount++;
+    }
+  }
+
+  for (const crash of backupCrashes) {
+    if (!currentData.crashes.some(c => c.id === crash.id)) {
+      currentData.crashes.push(crash);
+    }
+  }
+  for (const device of backupDevices) {
+    if (!currentData.devices.some(d => d.fcmToken === device.fcmToken && d.appId === device.appId)) {
+      currentData.devices.push(device);
+    }
+  }
+
+  if (backup.notificationSettings && !currentData.notificationSettings?.discordWebhookUrl) {
+    currentData.notificationSettings = { ...currentData.notificationSettings, ...backup.notificationSettings };
+  }
+
+  saveData(currentData);
+  return {
+    mode: "merge",
+    restoredApps: restoredCount,
+    updatedApps: updatedCount,
+    restoredFolders: foldersRestored,
+    totalApps: currentData.apps.length
+  };
+}
+
 module.exports = {
   getApps,
   getFolders,
@@ -489,5 +591,7 @@ module.exports = {
   getNotificationSettings,
   updateNotificationSettings,
   dispatchAppNotification,
-  sendDiscordPayload
+  sendDiscordPayload,
+  exportBackup,
+  importBackup
 };

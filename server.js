@@ -6944,6 +6944,32 @@ app.post("/api/apps/test-notification", requireAuth, async (req, res) => {
   }
 });
 
+// =====================
+// APP DATA BACKUP & RESTORE
+// =====================
+app.get("/api/apps/backup", requireAuth, (req, res) => {
+  try {
+    const backup = appsEngine.exportBackup();
+    const filename = `lootops-apps-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Type", "application/json");
+    res.send(JSON.stringify(backup, null, 2));
+  } catch (err) {
+    res.status(500).json({ error: "Failed to generate apps backup: " + err.message });
+  }
+});
+
+app.post("/api/apps/restore", requireAuth, (req, res) => {
+  try {
+    const { backup, mode = "merge" } = req.body;
+    if (!backup) return res.status(400).json({ error: "No backup payload provided" });
+    const result = appsEngine.importBackup(backup, mode);
+    res.json({ success: true, message: "Apps data restored successfully", result });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to restore apps backup: " + err.message });
+  }
+});
+
 app.get("/api/notes", requireAuth, (req, res) => {
   const notes = notesEngine.getNotes().filter(n => !n.isVaulted);
   res.json({ success: true, notes });
