@@ -8254,6 +8254,137 @@ app.post("/api/vault/delete", requireAuth, (req, res) => {
   res.json({ success: true });
 });
 
+app.post("/api/vault/bulk-move-out", requireAuth, (req, res) => {
+  const { files, folder } = req.body;
+  if (!Array.isArray(files) || files.length === 0) {
+    return res.status(400).json({ error: "Files array is required" });
+  }
+
+  const safeFolder = folder === "root" ? "" : (folder || "");
+  const email = req.user.email || req.user.uid;
+  const vaultDir = path.join(UPLOAD_PATH, "_vault", email);
+  const destDir = path.join(UPLOAD_PATH, safeFolder);
+  if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
+
+  let movedCount = 0;
+  files.forEach(item => {
+    const name = typeof item === "string" ? item : item.name;
+    const sourcePath = path.join(vaultDir, name);
+    const destPath = path.join(destDir, name);
+    if (fs.existsSync(sourcePath)) {
+      try {
+        fs.renameSync(sourcePath, destPath);
+        movedCount++;
+        const stats = fs.statSync(destPath);
+        let type = "unknown";
+        const ext = path.extname(name).toLowerCase();
+        if ([".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff", ".svg"].includes(ext)) type = "image";
+        else if ([".mp4", ".mov", ".avi", ".mkv", ".webm"].includes(ext)) type = "video";
+        else if ([".pdf"].includes(ext)) type = "pdf";
+        else if ([".html", ".htm"].includes(ext)) type = "html";
+        else if ([".zip", ".rar", ".7z", ".tar", ".gz"].includes(ext)) type = "archive";
+        else if ([".exe", ".apk", ".msi", ".dmg"].includes(ext)) type = "installer";
+        else if ([".txt", ".md", ".json", ".csv", ".xml"].includes(ext)) type = "code";
+
+        fileCache.push({
+          name: name,
+          folder: folder || "root",
+          size: stats.size,
+          type,
+          createdAt: stats.birthtime.toISOString(),
+          url: `/file-serve/${folder || "root"}/${name}`,
+          isPublic: false,
+          pinned: false,
+          downloads: 0
+        });
+      } catch (e) {
+        console.error("Error moving vault file:", name, e);
+      }
+    }
+  });
+
+  res.json({ success: true, moved: movedCount });
+});
+
+app.post("/api/vault/bulk-delete", requireAuth, (req, res) => {
+  const { files } = req.body;
+  if (!Array.isArray(files) || files.length === 0) {
+    return res.status(400).json({ error: "Files array is required" });
+  }
+
+  const email = req.user.email || req.user.uid;
+  const vaultDir = path.join(UPLOAD_PATH, "_vault", email);
+
+  let deletedCount = 0;
+  files.forEach(item => {
+    const name = typeof item === "string" ? item : item.name;
+    const filePath = path.join(vaultDir, name);
+    if (fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+        deletedCount++;
+        const thumbPath = path.join(THUMBNAIL_PATH, `${name}-thumb.webp`);
+        if (fs.existsSync(thumbPath)) fs.unlinkSync(thumbPath);
+      } catch (e) {
+        console.error("Error deleting vault file:", name, e);
+      }
+    }
+  });
+
+  res.json({ success: true, deleted: deletedCount });
+});
+
+// ZIP BULK VAULT FILES
+app.post("/api/vault/zip", requireAuth, (req, res) => {
+  const token = req.headers["x-vault-token"] || req.query.vault_token || req.body.vault_token;
+  const email = req.user.email || req.user.uid;
+  if (!token || !vaultTokens[token] || vaultTokens[token].email !== email || vaultTokens[token].expires < Date.now()) {
+    return res.status(401).json({ error: "Unauthorized vault access" });
+  }
+
+  const { files, zipName } = req.body;
+  const vaultDir = path.join(UPLOAD_PATH, "_vault", email);
+  if (!fs.existsSync(vaultDir)) {
+    return res.status(404).json({ error: "Vault directory not found" });
+  }
+
+  let fileNames = [];
+  if (Array.isArray(files) && files.length > 0) {
+    fileNames = files.map(f => typeof f === "string" ? f : f.name);
+  } else {
+    fileNames = fs.readdirSync(vaultDir).filter(f => !f.endsWith(".tmp"));
+  }
+
+  const validFiles = fileNames.map(name => {
+    const filePath = path.join(vaultDir, name);
+    return { name, filePath, exists: fs.existsSync(filePath) && fs.statSync(filePath).isFile() };
+  }).filter(f => f.exists);
+
+  if (validFiles.length === 0) {
+    return res.status(404).json({ error: "No accessible files found in vault to zip" });
+  }
+
+  const outputName = zipName ? `${zipName.replace(/[^a-zA-Z0-9.\-_]/g, "_")}.zip` : `vault-${Date.now()}.zip`;
+
+  const archive = new archiver.ZipArchive({ zlib: { level: 9 } });
+  archive.on("error", (err) => {
+    console.error("Vault zip error:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Failed to create vault archive: " + err.message });
+    }
+  });
+
+  res.setHeader("Content-Type", "application/zip");
+  res.setHeader("Content-Disposition", `attachment; filename="${outputName}"`);
+  archive.pipe(res);
+
+  validFiles.forEach(({ name, filePath }) => {
+    archive.file(filePath, { name });
+  });
+
+  archive.finalize();
+});
+
 app.get("/api/vault/files", requireAuth, (req, res) => {
   const token = req.headers["x-vault-token"] || req.query.vault_token;
   const email = req.user.email || req.user.uid;
