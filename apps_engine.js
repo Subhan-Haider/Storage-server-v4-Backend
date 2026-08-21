@@ -77,6 +77,7 @@ function ensureAppsFile() {
       devices: [], 
       events: [], 
       folders: [],
+      subscribers: [],
       notificationSettings: DEFAULT_NOTIFICATION_SETTINGS 
     }));
   }
@@ -91,6 +92,7 @@ function getData() {
     if (!parsed.events) parsed.events = [];
     if (!parsed.devices) parsed.devices = [];
     if (!parsed.folders) parsed.folders = [];
+    if (!parsed.subscribers) parsed.subscribers = [];
     if (!parsed.notificationSettings) parsed.notificationSettings = { ...DEFAULT_NOTIFICATION_SETTINGS };
     parsed.apps = parsed.apps.map(a => ({ 
       ...a, 
@@ -102,7 +104,7 @@ function getData() {
     return parsed;
   } catch (err) {
     console.error("[AppsEngine] Error reading apps:", err);
-    return { apps: [], crashes: [], devices: [], notificationSettings: DEFAULT_NOTIFICATION_SETTINGS };
+    return { apps: [], crashes: [], devices: [], subscribers: [], notificationSettings: DEFAULT_NOTIFICATION_SETTINGS };
   }
 }
 
@@ -463,6 +465,65 @@ async function sendNotification(appId, title, body, targetToken = null) {
   return { success: false, message: "WebSocket server not running" };
 }
 
+// --- Email Subscribers / Waitlist ---
+
+function addSubscriber(appIdOrSubdomain, email) {
+  if (!email || !email.includes("@")) throw new Error("Valid email required");
+  const data = getData();
+  if (!data.subscribers) data.subscribers = [];
+
+  const app = data.apps.find(a => a.id === appIdOrSubdomain || a.subdomain === appIdOrSubdomain);
+  const appId = app ? app.id : appIdOrSubdomain;
+  const appName = app ? app.name : "App";
+
+  const cleanEmail = email.trim().toLowerCase();
+  const existing = data.subscribers.find(s => s.appId === appId && s.email === cleanEmail);
+  if (existing) {
+    return { success: true, message: "Already subscribed", subscriber: existing };
+  }
+
+  const newSub = {
+    id: crypto.randomUUID(),
+    appId,
+    email: cleanEmail,
+    subscribedAt: new Date().toISOString()
+  };
+
+  data.subscribers.push(newSub);
+  saveData(data);
+
+  // Dispatch alert to Discord & Email
+  dispatchAppNotification(appId, "newSubscriber", {
+    severity: "info",
+    title: "New Waitlist / Email Subscriber",
+    description: `A new user subscribed for updates on **${appName}**: \`${cleanEmail}\``,
+    fields: [
+      { name: "📧 Subscriber Email", value: cleanEmail, inline: true },
+      { name: "📱 App Name", value: appName, inline: true }
+    ]
+  });
+
+  return { success: true, message: "Subscribed successfully", subscriber: newSub };
+}
+
+function getSubscribers(appId) {
+  const data = getData();
+  if (!data.subscribers) return [];
+  return data.subscribers.filter(s => s.appId === appId);
+}
+
+function deleteSubscriber(appId, subscriberId) {
+  const data = getData();
+  if (!data.subscribers) return false;
+  const initialLength = data.subscribers.length;
+  data.subscribers = data.subscribers.filter(s => !(s.appId === appId && s.id === subscriberId));
+  if (data.subscribers.length < initialLength) {
+    saveData(data);
+    return true;
+  }
+  return false;
+}
+
 // --- Backup & Restore ---
 
 function exportBackup() {
@@ -475,6 +536,7 @@ function exportBackup() {
     crashes: data.crashes || [],
     events: data.events || [],
     devices: data.devices || [],
+    subscribers: data.subscribers || [],
     notificationSettings: data.notificationSettings || DEFAULT_NOTIFICATION_SETTINGS
   };
 }
@@ -490,6 +552,7 @@ function importBackup(backup, mode = "merge") {
   const backupCrashes = Array.isArray(backup.crashes) ? backup.crashes : [];
   const backupEvents = Array.isArray(backup.events) ? backup.events : [];
   const backupDevices = Array.isArray(backup.devices) ? backup.devices : [];
+  const backupSubscribers = Array.isArray(backup.subscribers) ? backup.subscribers : [];
 
   let restoredCount = 0;
   let updatedCount = 0;
@@ -501,6 +564,7 @@ function importBackup(backup, mode = "merge") {
     currentData.crashes = backupCrashes;
     currentData.events = backupEvents;
     currentData.devices = backupDevices;
+    currentData.subscribers = backupSubscribers;
     if (backup.notificationSettings) {
       currentData.notificationSettings = backup.notificationSettings;
     }
@@ -550,6 +614,11 @@ function importBackup(backup, mode = "merge") {
       currentData.devices.push(device);
     }
   }
+  for (const sub of backupSubscribers) {
+    if (!currentData.subscribers.some(s => s.appId === sub.appId && s.email === sub.email)) {
+      currentData.subscribers.push(sub);
+    }
+  }
 
   if (backup.notificationSettings && !currentData.notificationSettings?.discordWebhookUrl) {
     currentData.notificationSettings = { ...currentData.notificationSettings, ...backup.notificationSettings };
@@ -588,6 +657,9 @@ module.exports = {
   registerDevice,
   deleteDevice,
   sendNotification,
+  addSubscriber,
+  getSubscribers,
+  deleteSubscriber,
   getNotificationSettings,
   updateNotificationSettings,
   dispatchAppNotification,

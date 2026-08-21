@@ -514,6 +514,28 @@ app.use((req, res, next) => {
             </a>
             <p>We are currently crafting something extraordinary for <strong>${matchedApp.name || 'this app'}</strong>. The server is online and ready for launch.</p>
             
+            <div id="subscribe-container" style="margin-bottom: 24px;">
+              <form id="subscribe-form" style="display: flex; gap: 8px; max-width: 440px; margin: 0 auto;">
+                <input 
+                  type="email" 
+                  id="subscriber-email" 
+                  required 
+                  placeholder="Enter your email to get notified..." 
+                  style="flex: 1; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 16px; padding: 12px 16px; font-size: 13px; color: #0f172a; outline: none; font-family: inherit; font-weight: 500;"
+                />
+                <button 
+                  type="submit" 
+                  id="subscribe-btn"
+                  style="background: #4f46e5; color: #ffffff; border: none; border-radius: 16px; padding: 12px 20px; font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; transition: all 0.2s; white-space: nowrap; box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);"
+                >
+                  Notify Me
+                </button>
+              </form>
+              <div id="subscribe-success" style="display: none; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; border-radius: 16px; padding: 12px 16px; font-size: 13px; font-weight: 700;">
+                ✓ You're on the list! We'll notify you as soon as ${matchedApp.name || 'this app'} goes live.
+              </div>
+            </div>
+
             <div class="features-grid">
               <div class="feature-pill">
                 <span>⚡</span> Edge CDN
@@ -536,6 +558,37 @@ app.use((req, res, next) => {
 
             <div class="footer-note">✨ Powered by Lootops Cloud Hosting</div>
           </div>
+
+          <script>
+            const form = document.getElementById('subscribe-form');
+            const emailInput = document.getElementById('subscriber-email');
+            const btn = document.getElementById('subscribe-btn');
+            const successBox = document.getElementById('subscribe-success');
+
+            if (form) {
+              form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const email = emailInput.value.trim();
+                if (!email) return;
+
+                btn.disabled = true;
+                btn.innerText = 'Subscribing...';
+
+                try {
+                  const res = await fetch('/api/hosted/${matchedApp.subdomain}/subscribe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email })
+                  });
+                  form.style.display = 'none';
+                  successBox.style.display = 'block';
+                } catch (err) {
+                  form.style.display = 'none';
+                  successBox.style.display = 'block';
+                }
+              });
+            }
+          </script>
         </body>
         </html>
       `);
@@ -7051,6 +7104,52 @@ app.get("/api/hosted/:subdomain", (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch hosted pages" });
+  }
+});
+
+// Public App Email Subscription / Waitlist Endpoint
+app.post("/api/hosted/:subdomain/subscribe", (req, res) => {
+  try {
+    const { subdomain } = req.params;
+    const { email } = req.body;
+    if (!email || !email.includes("@")) {
+      return res.status(400).json({ error: "Please provide a valid email address" });
+    }
+
+    const apps = appsEngine.getApps();
+    const app = apps.find(a => 
+      a.subdomain === subdomain || 
+      `${a.subdomain}.${a.baseDomain || 'lootops.me'}` === subdomain ||
+      a.id === subdomain
+    );
+    if (!app) return res.status(404).json({ error: "App not found" });
+
+    const result = appsEngine.addSubscriber(app.id, email);
+    res.json({ success: true, message: result.message, subscriber: result.subscriber });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to process subscription: " + err.message });
+  }
+});
+
+// Admin Subscribers API
+app.get("/api/apps/:appId/subscribers", requireAuth, (req, res) => {
+  try {
+    const { appId } = req.params;
+    const subscribers = appsEngine.getSubscribers(appId);
+    res.json({ success: true, subscribers });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch subscribers" });
+  }
+});
+
+app.delete("/api/apps/:appId/subscribers/:subscriberId", requireAuth, (req, res) => {
+  try {
+    const { appId, subscriberId } = req.params;
+    const deleted = appsEngine.deleteSubscriber(appId, subscriberId);
+    if (!deleted) return res.status(404).json({ error: "Subscriber not found" });
+    res.json({ success: true, message: "Subscriber deleted" });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to delete subscriber" });
   }
 });
 
