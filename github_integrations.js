@@ -7,56 +7,66 @@ const INTEGRATIONS_DIR = path.join(UPLOAD_PATH, "integrations");
 const GITHUB_TOKEN_PATH = path.join(INTEGRATIONS_DIR, "github.json");
 
 if (!fs.existsSync(INTEGRATIONS_DIR)) {
-  fs.mkdirSync(INTEGRATIONS_DIR, { recursive: true });
+  try {
+    fs.mkdirSync(INTEGRATIONS_DIR, { recursive: true });
+  } catch (e) {}
 }
 
 function getGithubToken() {
   if (fs.existsSync(GITHUB_TOKEN_PATH)) {
     try {
       const data = JSON.parse(fs.readFileSync(GITHUB_TOKEN_PATH, 'utf8'));
-      return data.token || null;
-    } catch(e) {
-      return null;
-    }
+      if (data && data.token && typeof data.token === 'string' && data.token.trim().length > 0) {
+        return data.token.trim();
+      }
+    } catch(e) {}
   }
-  return null;
+  return process.env.GITHUB_PAT || process.env.GITHUB_TOKEN || process.env.GH_TOKEN || null;
 }
 
 function saveGithubToken(token) {
-  fs.writeFileSync(GITHUB_TOKEN_PATH, JSON.stringify({ token }));
+  if (!fs.existsSync(INTEGRATIONS_DIR)) {
+    fs.mkdirSync(INTEGRATIONS_DIR, { recursive: true });
+  }
+  fs.writeFileSync(GITHUB_TOKEN_PATH, JSON.stringify({ token: (token || "").trim() }));
+}
+
+function getHeaders(token) {
+  const t = token || getGithubToken();
+  return {
+    Authorization: `Bearer ${t}`,
+    Accept: "application/vnd.github.v3+json",
+    "User-Agent": "LootOps-Storage-Server/1.0"
+  };
 }
 
 async function fetchGithubRepos() {
   const token = getGithubToken();
-  if (!token) throw new Error("GitHub token not found");
+  if (!token) throw new Error("GitHub token not found. Please connect your GitHub account.");
 
   try {
     const res = await axios.get("https://api.github.com/user/repos?per_page=100&sort=updated", {
-      headers: {
-        Authorization: `token ${token}`,
-        Accept: "application/vnd.github.v3+json"
-      }
+      headers: getHeaders(token)
     });
     return res.data;
   } catch (err) {
-    throw new Error("Failed to fetch repositories from GitHub");
+    const msg = err.response?.data?.message || err.message;
+    throw new Error(`Failed to fetch repositories from GitHub: ${msg}`);
   }
 }
 
 async function fetchGithubBranches(repoFullName) {
   const token = getGithubToken();
-  if (!token) throw new Error("GitHub token not found");
+  if (!token) throw new Error("GitHub token not found. Please connect your GitHub account.");
 
   try {
     const res = await axios.get(`https://api.github.com/repos/${repoFullName}/branches?per_page=100`, {
-      headers: {
-        Authorization: `token ${token}`,
-        Accept: "application/vnd.github.v3+json"
-      }
+      headers: getHeaders(token)
     });
     return res.data;
   } catch (err) {
-    throw new Error(`Failed to fetch branches for ${repoFullName}`);
+    const msg = err.response?.data?.message || err.message;
+    throw new Error(`Failed to fetch branches for ${repoFullName}: ${msg}`);
   }
 }
 
@@ -73,7 +83,10 @@ async function exchangeCodeForToken(code) {
     client_secret: clientSecret,
     code
   }, {
-    headers: { Accept: "application/json" }
+    headers: { 
+      Accept: "application/json",
+      "User-Agent": "LootOps-Storage-Server/1.0"
+    }
   });
 
   if (res.data.error) {
@@ -85,11 +98,7 @@ async function exchangeCodeForToken(code) {
 }
 
 async function createGithubWebhook(repoFullName, webhookUrl) {
-  // Try OAuth token first, fall back to PAT from .env
-  const oauthToken = getGithubToken();
-  const patToken = process.env.GITHUB_PAT;
-  const token = oauthToken || patToken;
-  
+  const token = getGithubToken();
   if (!token) throw new Error("GitHub token not found. Please connect GitHub first.");
 
   try {
@@ -103,31 +112,26 @@ async function createGithubWebhook(repoFullName, webhookUrl) {
         insecure_ssl: "0"
       }
     }, {
-      headers: {
-        Authorization: `token ${token}`,
-        Accept: "application/vnd.github.v3+json"
-      }
+      headers: getHeaders(token)
     });
     return res.data;
   } catch (err) {
     const ghError = err.response?.data;
-    // If hook already exists, that's fine
     if (ghError?.errors?.find(e => e.message?.includes("already exists"))) {
       return { success: true, message: "Webhook already registered on this repository!" };
     }
-    // Clear message for permission issues
     if (err.response?.status === 404) {
-      throw new Error(`Repository "${repoFullName}" not found or your token lacks access. Make sure the repo exists and you have admin rights.`);
+      throw new Error(`Repository "${repoFullName}" not found or your token lacks access.`);
     }
     if (err.response?.status === 403 || err.response?.status === 401) {
-      throw new Error(`Permission denied. Your GitHub token needs 'admin:repo_hook' scope. Please re-connect GitHub by clicking the Connect GitHub button.`);
+      throw new Error(`Permission denied. Your GitHub token needs 'admin:repo_hook' and 'repo' scope.`);
     }
     throw new Error(`Failed to create webhook: ${ghError?.message || err.message}`);
   }
 }
 
 async function scanGithubRepo(repoFullName, branch = "main", rootDir = "") {
-  const token = getGithubToken() || process.env.GITHUB_PAT;
+  const token = getGithubToken();
   if (!token) throw new Error("GitHub token not found");
 
   const pathUrl = rootDir && rootDir !== "./" ? rootDir.replace(/^\.\//, "") : "";
@@ -135,10 +139,7 @@ async function scanGithubRepo(repoFullName, branch = "main", rootDir = "") {
 
   try {
     const res = await axios.get(url, {
-      headers: {
-        Authorization: `token ${token}`,
-        Accept: "application/vnd.github.v3+json"
-      }
+      headers: getHeaders(token)
     });
 
     const files = Array.isArray(res.data) ? res.data : [res.data];
@@ -184,21 +185,24 @@ async function scanGithubRepo(repoFullName, branch = "main", rootDir = "") {
 }
 
 async function createRepoWithFiles({ repoName, description = "", isPrivate = false, files = [], htmlContent = "" }) {
-  const token = getGithubToken() || process.env.GITHUB_PAT;
-  if (!token) throw new Error("GitHub is not connected. Please connect your GitHub account first.");
+  const token = getGithubToken();
+  if (!token) throw new Error("GitHub is not connected. Please connect your GitHub account or Personal Access Token (PAT) first.");
+
+  const headers = getHeaders(token);
 
   // 1. Get authenticated user login
-  const userRes = await axios.get("https://api.github.com/user", {
-    headers: {
-      Authorization: `token ${token}`,
-      Accept: "application/vnd.github.v3+json"
-    }
-  });
-  const username = userRes.data.login;
+  let username = "";
+  try {
+    const userRes = await axios.get("https://api.github.com/user", { headers });
+    username = userRes.data?.login;
+  } catch (err) {
+    const msg = err.response?.data?.message || err.message;
+    throw new Error(`GitHub Authentication failed: ${msg}. Please re-connect GitHub or verify your token.`);
+  }
 
   // 2. Sanitize repository name
   let cleanName = (repoName || "html-project").replace(/[^a-zA-Z0-9._-]/g, "-").replace(/^-+|-+$/g, "").toLowerCase();
-  if (!cleanName) cleanName = `html-app-${Date.now()}`;
+  if (!cleanName) cleanName = `project-${Date.now()}`;
 
   // 3. Create repository on GitHub
   let repo;
@@ -208,28 +212,18 @@ async function createRepoWithFiles({ repoName, description = "", isPrivate = fal
       description: description || "Deployed via LootOps Storage Cloud",
       private: Boolean(isPrivate),
       auto_init: true
-    }, {
-      headers: {
-        Authorization: `token ${token}`,
-        Accept: "application/vnd.github.v3+json"
-      }
-    });
+    }, { headers });
     repo = createRes.data;
   } catch (err) {
     const ghError = err.response?.data?.message || err.message;
-    if (ghError.includes("name already exists")) {
+    if (ghError.includes("name already exists") || ghError.includes("already exists")) {
       cleanName = `${cleanName}-${Math.floor(1000 + Math.random() * 9000)}`;
       const retryRes = await axios.post("https://api.github.com/user/repos", {
         name: cleanName,
         description: description || "Deployed via LootOps Storage Cloud",
         private: Boolean(isPrivate),
         auto_init: true
-      }, {
-        headers: {
-          Authorization: `token ${token}`,
-          Accept: "application/vnd.github.v3+json"
-        }
-      });
+      }, { headers });
       repo = retryRes.data;
     } else {
       throw new Error(`Failed to create GitHub repository: ${ghError}`);
@@ -248,23 +242,34 @@ async function createRepoWithFiles({ repoName, description = "", isPrivate = fal
     filesToCommit.push({ path: "index.html", content: "<!DOCTYPE html>\n<html>\n<head><title>Deployed with LootOps</title></head>\n<body>\n  <h1>Welcome</h1>\n</body>\n</html>" });
   }
 
-  // Small delay to allow GitHub repository initialization
-  await new Promise(r => setTimeout(r, 1200));
+  // Allow GitHub repository initialization to resolve
+  await new Promise(r => setTimeout(r, 1500));
 
   // 5. Commit each file to the new repo
   for (const f of filesToCommit) {
     try {
-      const contentBase64 = Buffer.from(f.content, "utf8").toString("base64");
-      await axios.put(`https://api.github.com/repos/${repo.full_name}/contents/${f.path}`, {
+      const contentBase64 = Buffer.isBuffer(f.content)
+        ? f.content.toString("base64")
+        : Buffer.from(typeof f.content === "string" ? f.content : String(f.content || ""), "utf8").toString("base64");
+
+      // Check if file already exists (e.g. README.md or default file) to obtain its SHA
+      let sha = undefined;
+      try {
+        const checkRes = await axios.get(`https://api.github.com/repos/${repo.full_name}/contents/${encodeURIComponent(f.path)}?ref=${branch}`, { headers });
+        if (checkRes.data && checkRes.data.sha) {
+          sha = checkRes.data.sha;
+        }
+      } catch (e) {}
+
+      const commitPayload = {
         message: `Add ${f.path} via LootOps`,
         content: contentBase64,
         branch
-      }, {
-        headers: {
-          Authorization: `token ${token}`,
-          Accept: "application/vnd.github.v3+json"
-        }
-      });
+      };
+      if (sha) commitPayload.sha = sha;
+
+      await axios.put(`https://api.github.com/repos/${repo.full_name}/contents/${encodeURIComponent(f.path)}`, commitPayload, { headers });
+      await new Promise(r => setTimeout(r, 150)); // small debounce between file uploads
     } catch (commitErr) {
       console.error(`Failed to commit file ${f.path}:`, commitErr.response?.data || commitErr.message);
     }
@@ -291,3 +296,4 @@ module.exports = {
   scanGithubRepo,
   createRepoWithFiles
 };
+

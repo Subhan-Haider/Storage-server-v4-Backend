@@ -7873,7 +7873,7 @@ app.post("/api/deployments/commit/:id", requireAuth, async (req, res) => {
     const exec = require('child_process').exec;
     const execute = (cmd) => new Promise((resolve, reject) => {
       exec(cmd, { cwd: projectDir }, (err, stdout, stderr) => {
-        if (err) reject(err);
+        if (err) reject(new Error(stderr || stdout || err.message));
         else resolve(stdout);
       });
     });
@@ -7881,9 +7881,17 @@ app.post("/api/deployments/commit/:id", requireAuth, async (req, res) => {
     const githubIntegrations = require('./github_integrations');
     const token = githubIntegrations.getGithubToken();
     let remoteUrl = project.repository;
-    if (token && remoteUrl.includes("github.com") && !remoteUrl.includes("@")) {
-      remoteUrl = remoteUrl.replace("https://github.com/", `https://${token}@github.com/`);
-      await execute(`git remote set-url origin ${remoteUrl}`).catch(() => {});
+
+    if (!fs.existsSync(path.join(projectDir, ".git"))) {
+      await execute(`git init -b ${project.branch || "main"}`).catch(() => {});
+    }
+
+    if (token && remoteUrl && remoteUrl.includes("github.com")) {
+      const cleanRepo = remoteUrl.replace(/^https?:\/\/([^@]+@)?github\.com\//, "");
+      remoteUrl = `https://${token}@github.com/${cleanRepo}`;
+      await execute(`git remote set-url origin ${remoteUrl}`).catch(async () => {
+        await execute(`git remote add origin ${remoteUrl}`).catch(() => {});
+      });
     }
 
     await execute(`git add "${filePath.replace(/^\//, '')}"`);
@@ -7893,9 +7901,9 @@ app.post("/api/deployments/commit/:id", requireAuth, async (req, res) => {
       await execute(`git config user.email "lootops@example.com"`);
       await execute(`git config user.name "LootOps Editor"`);
       
-      const safeMessage = message.replace(/"/g, '\\"');
+      const safeMessage = (message || "Update file").replace(/"/g, '\\"');
       await execute(`git commit -m "${safeMessage}"`);
-      await execute(`git push origin ${project.branch}`);
+      await execute(`git push origin ${project.branch || "main"}`);
     }
 
     res.json({ success: true, message: "Committed and pushed successfully" });
@@ -8424,11 +8432,33 @@ app.get("/api/github/scan", requireAuth, async (req, res) => {
   }
 });
 
-app.post("/api/integrations/github", requireAuth, (req, res) => {
+app.post("/api/integrations/github", requireAuth, async (req, res) => {
   const { token } = req.body;
-  if (!token) return res.status(400).json({ error: "Token required" });
-  githubIntegrations.saveGithubToken(token);
-  res.json({ success: true, message: "Token saved successfully" });
+  if (!token || !token.trim()) return res.status(400).json({ error: "Token required" });
+  try {
+    const axios = require('axios');
+    const userRes = await axios.get("https://api.github.com/user", {
+      headers: {
+        Authorization: `Bearer ${token.trim()}`,
+        Accept: "application/vnd.github.v3+json",
+        "User-Agent": "LootOps-Storage-Server/1.0"
+      }
+    });
+    githubIntegrations.saveGithubToken(token.trim());
+    res.json({ 
+      success: true, 
+      message: `Connected successfully as @${userRes.data.login}!`,
+      username: userRes.data.login
+    });
+  } catch (err) {
+    const msg = err.response?.data?.message || err.message;
+    res.status(400).json({ success: false, error: `Invalid GitHub token: ${msg}` });
+  }
+});
+
+app.delete("/api/integrations/github", requireAuth, (req, res) => {
+  githubIntegrations.saveGithubToken("");
+  res.json({ success: true, message: "Disconnected GitHub account" });
 });
 
 app.post("/api/github/webhook/setup", requireAuth, async (req, res) => {
@@ -8467,14 +8497,14 @@ app.post("/api/github/create-repo-from-html", requireAuth, async (req, res) => {
         const collectFiles = (dir, prefix = "") => {
           const items = fs.readdirSync(dir);
           for (const item of items) {
-            if (item === ".git" || item === "node_modules") continue;
+            if (item === ".git" || item === "node_modules" || item === ".next" || item === "dist" || item === "build") continue;
             const fullPath = path.join(dir, item);
             const relPath = prefix ? `${prefix}/${item}` : item;
             if (fs.statSync(fullPath).isDirectory()) {
               collectFiles(fullPath, relPath);
             } else {
               try {
-                const content = fs.readFileSync(fullPath, "utf8");
+                const content = fs.readFileSync(fullPath);
                 files.push({ path: relPath, content });
               } catch {}
             }
