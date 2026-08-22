@@ -8404,8 +8404,69 @@ app.get("/api/deployments/export-backup", requireAuth, (req, res) => {
   res.json(backup);
 });
 
+// All Projects Full Archive (.zip) - Defined BEFORE :id to avoid route collision
+app.get(["/api/deployments/export-zip", "/api/deployments/backup/zip", "/api/deployments/fleet-backup.zip", "/api/deployments/export-all-zip"], requireAuth, (req, res) => {
+  try {
+    const backup = deploymentEngine.exportAllProjectsBackup();
+    const zipName = `lootops-all-deployments-full-archive-${new Date().toISOString().slice(0, 10)}.zip`;
+    res.setHeader("Content-Disposition", `attachment; filename="${zipName}"`);
+    res.setHeader("Content-Type", "application/zip");
+
+    const zipOptions = { zlib: { level: 9 } };
+    const archive = typeof archiver === "function" 
+      ? archiver("zip", zipOptions) 
+      : (archiver.ZipArchive ? new archiver.ZipArchive(zipOptions) : archiver.create("zip", zipOptions));
+
+    archive.on("error", (err) => {
+      console.error("Deployments ZIP error:", err);
+      if (!res.headersSent) res.status(500).json({ error: "Failed to create deployments archive: " + err.message });
+    });
+
+    archive.pipe(res);
+
+    // 1. Projects Manifest & Global Settings
+    archive.append(JSON.stringify(backup, null, 2), { name: "projects_manifest.json" });
+    archive.append(JSON.stringify(backup, null, 2), { name: "lootops-fleet-manifest.json" });
+    archive.append(JSON.stringify(backup.globalSettings || {}, null, 2), { name: "global_settings.json" });
+
+    // 2. Archive each project's directory, source files, HTML, raw files, configs
+    for (const proj of (backup.projects || [])) {
+      const projFolder = `projects/${(proj.name || proj.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+      archive.append(JSON.stringify(proj, null, 2), { name: `${projFolder}/project_config.json` });
+
+      if (proj.env && Object.keys(proj.env).length > 0) {
+        const envStr = Object.entries(proj.env).map(([k, v]) => `${k}=${v}`).join("\n");
+        archive.append(envStr, { name: `${projFolder}/.env.backup` });
+      }
+
+      if (proj.rawContent) {
+        archive.append(String(proj.rawContent), { name: `${projFolder}/index.html` });
+      }
+
+      // Check physical files in APPS_DIR
+      const physicalDir = path.join(deploymentEngine.APPS_DIR, proj.id);
+      if (fs.existsSync(physicalDir) && fs.statSync(physicalDir).isDirectory()) {
+        archive.directory(physicalDir, `${projFolder}/src`, (entry) => {
+          // Exclude bulky node_modules and .git
+          if (entry.name.includes("node_modules") || entry.name.includes(".git") || entry.name.includes(".next/cache") || entry.name.includes(".next\\cache")) {
+            return false;
+          }
+          return entry;
+        });
+      }
+    }
+
+    archive.finalize();
+  } catch (err) {
+    console.error("Deployments ZIP fatal error:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Failed to create deployments ZIP archive: " + err.message });
+    }
+  }
+});
+
 // Single Project Full Backup (.zip)
-app.get(["/api/deployments/export-zip/:id", "/api/deployments/backup/:id"], requireAuth, (req, res) => {
+app.get(["/api/deployments/export-zip/:id", "/api/deployments/backup/:id", "/api/deployments/backup-zip/:id"], requireAuth, (req, res) => {
   try {
     const project = deploymentEngine.getProject(req.params.id);
     if (!project) return res.status(404).json({ error: "Project not found" });
@@ -8484,67 +8545,6 @@ To restore: Upload this .zip in LootOps Deployments -> Restore / Deploy from Bac
     console.error("Single project backup fatal error:", err);
     if (!res.headersSent) {
       res.status(500).json({ error: "Failed to export project backup: " + err.message });
-    }
-  }
-});
-
-// All Projects Full Archive (.zip)
-app.get("/api/deployments/export-zip", requireAuth, (req, res) => {
-  try {
-    const backup = deploymentEngine.exportAllProjectsBackup();
-    const zipName = `lootops-all-deployments-full-archive-${new Date().toISOString().slice(0, 10)}.zip`;
-    res.setHeader("Content-Disposition", `attachment; filename="${zipName}"`);
-    res.setHeader("Content-Type", "application/zip");
-
-    const zipOptions = { zlib: { level: 9 } };
-    const archive = typeof archiver === "function" 
-      ? archiver("zip", zipOptions) 
-      : (archiver.ZipArchive ? new archiver.ZipArchive(zipOptions) : archiver.create("zip", zipOptions));
-
-    archive.on("error", (err) => {
-      console.error("Deployments ZIP error:", err);
-      if (!res.headersSent) res.status(500).json({ error: "Failed to create deployments archive: " + err.message });
-    });
-
-    archive.pipe(res);
-
-    // 1. Projects Manifest & Global Settings
-    archive.append(JSON.stringify(backup, null, 2), { name: "projects_manifest.json" });
-    archive.append(JSON.stringify(backup, null, 2), { name: "lootops-fleet-manifest.json" });
-    archive.append(JSON.stringify(backup.globalSettings || {}, null, 2), { name: "global_settings.json" });
-
-    // 2. Archive each project's directory, source files, HTML, raw files, configs
-    for (const proj of (backup.projects || [])) {
-      const projFolder = `projects/${(proj.name || proj.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-      archive.append(JSON.stringify(proj, null, 2), { name: `${projFolder}/project_config.json` });
-
-      if (proj.env && Object.keys(proj.env).length > 0) {
-        const envStr = Object.entries(proj.env).map(([k, v]) => `${k}=${v}`).join("\n");
-        archive.append(envStr, { name: `${projFolder}/.env.backup` });
-      }
-
-      if (proj.rawContent) {
-        archive.append(String(proj.rawContent), { name: `${projFolder}/index.html` });
-      }
-
-      // Check physical files in APPS_DIR
-      const physicalDir = path.join(deploymentEngine.APPS_DIR, proj.id);
-      if (fs.existsSync(physicalDir) && fs.statSync(physicalDir).isDirectory()) {
-        archive.directory(physicalDir, `${projFolder}/src`, (entry) => {
-          // Exclude bulky node_modules and .git
-          if (entry.name.includes("node_modules") || entry.name.includes(".git") || entry.name.includes(".next/cache") || entry.name.includes(".next\\cache")) {
-            return false;
-          }
-          return entry;
-        });
-      }
-    }
-
-    archive.finalize();
-  } catch (err) {
-    console.error("Deployments ZIP fatal error:", err);
-    if (!res.headersSent) {
-      res.status(500).json({ error: "Failed to create deployments ZIP archive: " + err.message });
     }
   }
 });
