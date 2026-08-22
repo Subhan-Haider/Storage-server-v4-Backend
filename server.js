@@ -6848,9 +6848,182 @@ app.delete("/api/apps/folders/:folderId", requireAuth, (req, res) => {
   }
 });
 
-// -------------------------
-// APPS DASHBOARD ENDPOINTS
-// -------------------------
+const RESERVED_SUBDOMAINS = new Set([
+  "admin", "api", "app", "auth", "static", "cdn", "mail", "email", "smtp", "imap", "pop",
+  "ftp", "ssh", "vpn", "dns", "ns1", "ns2", "root", "login", "signup", "register", "dashboard",
+  "status", "health", "metrics", "dev", "staging", "prod", "production", "test", "demo",
+  "storage", "backend", "cloud", "support", "help", "docs", "billing", "pay", "payment",
+  "lootops", "internal", "gateway", "proxy", "ws", "socket", "graphql", "assets", "public"
+]);
+
+function validateSubdomainFormat(sub) {
+  if (!sub || typeof sub !== "string") {
+    return { valid: false, reason: "Subdomain cannot be empty" };
+  }
+  const clean = sub.trim().toLowerCase();
+  if (clean.length < 2) {
+    return { valid: false, reason: "Subdomain must be at least 2 characters long" };
+  }
+  if (clean.length > 63) {
+    return { valid: false, reason: "Subdomain cannot exceed 63 characters" };
+  }
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(clean)) {
+    return { valid: false, reason: "Subdomain can only contain lowercase letters, numbers, and hyphens (cannot start or end with a hyphen)" };
+  }
+  if (clean.includes("--")) {
+    return { valid: false, reason: "Subdomain cannot contain consecutive hyphens" };
+  }
+  if (RESERVED_SUBDOMAINS.has(clean)) {
+    return { valid: false, reason: `'${clean}' is a reserved system subdomain` };
+  }
+  return { valid: true, clean };
+}
+
+function checkSubdomainAvailabilityInternal(subdomain, baseDomain = "lootops.me", excludeAppId = null, excludeProjectId = null) {
+  const formatCheck = validateSubdomainFormat(subdomain);
+  const cleanSub = formatCheck.clean || (subdomain || "").trim().toLowerCase();
+  const cleanBase = (baseDomain || "lootops.me").trim().toLowerCase().replace(/^\./, "");
+  const fullDomain = `${cleanSub}.${cleanBase}`;
+
+  if (!formatCheck.valid) {
+    return {
+      available: false,
+      subdomain: cleanSub,
+      baseDomain: cleanBase,
+      fullDomain,
+      reason: formatCheck.reason,
+      suggestions: generateSubdomainSuggestions(cleanSub, cleanBase, excludeAppId, excludeProjectId)
+    };
+  }
+
+  // 1. Check Apps
+  const apps = appsEngine.getApps();
+  const collidingApp = apps.find(a => {
+    if (excludeAppId && a.id === excludeAppId) return false;
+    const aFull = `${(a.subdomain || "").toLowerCase()}.${(a.baseDomain || "lootops.me").toLowerCase()}`;
+    return aFull === fullDomain || (a.customDomain && a.customDomain.toLowerCase() === fullDomain);
+  });
+
+  if (collidingApp) {
+    return {
+      available: false,
+      canTransfer: true,
+      ownerType: "app",
+      ownerName: collidingApp.name || collidingApp.id,
+      ownerId: collidingApp.id,
+      subdomain: cleanSub,
+      baseDomain: cleanBase,
+      fullDomain,
+      reason: `Already in use by App '${collidingApp.name || collidingApp.id}'`,
+      suggestions: generateSubdomainSuggestions(cleanSub, cleanBase, excludeAppId, excludeProjectId)
+    };
+  }
+
+  // 2. Check Deployments
+  try {
+    const deploymentEngine = require("./deployment_engine");
+    const projects = deploymentEngine.readProjects();
+    const collidingProject = projects.find(p => {
+      if (excludeProjectId && p.id === excludeProjectId) return false;
+      const domains = Array.isArray(p.domains) ? p.domains : (p.domain ? [p.domain] : []);
+      return domains.some(d => d && d.toLowerCase() === fullDomain);
+    });
+
+    if (collidingProject) {
+      return {
+        available: false,
+        canTransfer: true,
+        ownerType: "project",
+        ownerName: collidingProject.name || collidingProject.id,
+        ownerId: collidingProject.id,
+        subdomain: cleanSub,
+        baseDomain: cleanBase,
+        fullDomain,
+        reason: `Already in use by Deployment '${collidingProject.name || collidingProject.id}'`,
+        suggestions: generateSubdomainSuggestions(cleanSub, cleanBase, excludeAppId, excludeProjectId)
+      };
+    }
+  } catch (e) {
+    console.warn("Deployments check error in checkSubdomainAvailability:", e.message);
+  }
+
+  // 3. Check Cloudflare Routes
+  try {
+    const routes = cloudflareManager.getRoutes();
+    const collidingRoute = routes.find(r => r.hostname && r.hostname.toLowerCase() === fullDomain);
+    if (collidingRoute) {
+      return {
+        available: false,
+        subdomain: cleanSub,
+        baseDomain: cleanBase,
+        fullDomain,
+        reason: `Already bound in Cloudflare Tunnel route`,
+        suggestions: generateSubdomainSuggestions(cleanSub, cleanBase, excludeAppId, excludeProjectId)
+      };
+    }
+  } catch (e) {}
+
+  return {
+    available: true,
+    subdomain: cleanSub,
+    baseDomain: cleanBase,
+    fullDomain,
+    reason: "Available",
+    suggestions: []
+  };
+}
+
+function generateSubdomainSuggestions(subdomain, baseDomain, excludeAppId, excludeProjectId) {
+  const base = (subdomain || "app").replace(/[^a-z0-9-]/g, "").replace(/^-+|-+$/g, "") || "app";
+  const candidates = [
+    `${base}-app`,
+    `${base}-web`,
+    `${base}-live`,
+    `${base}-hq`,
+    `${base}-pro`,
+    `${base}2`,
+    `my-${base}`,
+    `get-${base}`
+  ];
+
+  const results = [];
+  for (const candidate of candidates) {
+    const check = checkSubdomainAvailabilityInternal(candidate, baseDomain, excludeAppId, excludeProjectId);
+    if (check.available) {
+      results.push(candidate);
+      if (results.length >= 4) break;
+    }
+  }
+  return results;
+}
+
+app.get(["/api/subdomain/check", "/api/apps/check-subdomain", "/api/deployments/check-domain"], (req, res) => {
+  try {
+    let { subdomain, baseDomain, domain, fullDomain, excludeAppId, excludeProjectId } = req.query;
+    
+    if (domain || fullDomain) {
+      const target = (domain || fullDomain).trim().toLowerCase();
+      const parts = target.split(".");
+      if (parts.length >= 2) {
+        subdomain = parts[0];
+        baseDomain = parts.slice(1).join(".");
+      } else {
+        subdomain = target;
+      }
+    }
+
+    if (!subdomain) {
+      return res.status(400).json({ available: false, error: "Subdomain is required", reason: "Subdomain is required" });
+    }
+
+    const result = checkSubdomainAvailabilityInternal(subdomain, baseDomain || "lootops.me", excludeAppId, excludeProjectId);
+    res.json(result);
+  } catch (err) {
+    console.error("Subdomain check error:", err);
+    res.status(500).json({ available: false, error: err.message, reason: "Server error checking subdomain" });
+  }
+});
+
 app.get("/api/apps", requireAuth, (req, res) => {
   try {
     const appsList = appsEngine.getApps();
@@ -7926,6 +8099,39 @@ app.get("/api/deployments/check-port", requireAuth, async (req, res) => {
 });
 
 app.post("/api/deployments/projects", requireAuth, (req, res) => {
+  // Sanitize domains if provided
+  if (req.body.domains && Array.isArray(req.body.domains)) {
+    req.body.domains = req.body.domains.map(d => 
+      typeof d === 'string' ? d.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim() : d
+    ).filter(Boolean);
+
+    // Automatically transfer domains from previous projects / apps
+    for (const domain of req.body.domains) {
+      const dLower = domain.toLowerCase();
+      // Remove from existing projects
+      const allProjects = deploymentEngine.readProjects();
+      for (const otherProj of allProjects) {
+        if (Array.isArray(otherProj.domains) && otherProj.domains.some(d => d && d.toLowerCase() === dLower)) {
+          const updatedOtherDomains = otherProj.domains.filter(d => d && d.toLowerCase() !== dLower);
+          deploymentEngine.updateProject(otherProj.id, { domains: updatedOtherDomains });
+          console.log(`[Domain Transfer] Removed domain '${domain}' from project '${otherProj.name}' on new project creation`);
+        }
+      }
+      // Remove from existing apps
+      try {
+        const apps = appsEngine.getApps();
+        for (const app of apps) {
+          const appFull = `${(app.subdomain || '').toLowerCase()}.${(app.baseDomain || 'lootops.me').toLowerCase()}`;
+          if (appFull === dLower) {
+            appsEngine.updateApp(app.id, { subdomain: `${app.subdomain}-transferred-${Date.now().toString().slice(-4)}` });
+          } else if (app.customDomain && app.customDomain.toLowerCase() === dLower) {
+            appsEngine.updateApp(app.id, { customDomain: "" });
+          }
+        }
+      } catch (e) {}
+    }
+  }
+
   const project = deploymentEngine.createProject(req.body);
   res.json({ success: true, project });
 });
@@ -7948,6 +8154,37 @@ app.post("/api/deployments/projects/:id", requireAuth, async (req, res) => {
   const removedDomains = oldDomains.filter(d => !newDomains.includes(d));
   const addedDomains = newDomains.filter(d => !oldDomains.includes(d));
 
+  // For any newly added domains, automatically transfer from other projects or apps
+  for (const domain of addedDomains) {
+    const dLower = domain.toLowerCase();
+
+    // 1. Remove from other deployment projects
+    const allProjects = deploymentEngine.readProjects();
+    for (const otherProj of allProjects) {
+      if (otherProj.id !== req.params.id && Array.isArray(otherProj.domains) && otherProj.domains.some(d => d && d.toLowerCase() === dLower)) {
+        const updatedOtherDomains = otherProj.domains.filter(d => d && d.toLowerCase() !== dLower);
+        deploymentEngine.updateProject(otherProj.id, { domains: updatedOtherDomains });
+        console.log(`[Domain Transfer] Removed domain '${domain}' from project '${otherProj.name}' (${otherProj.id})`);
+      }
+    }
+
+    // 2. Remove from any App
+    try {
+      const apps = appsEngine.getApps();
+      for (const app of apps) {
+        const appFull = `${(app.subdomain || '').toLowerCase()}.${(app.baseDomain || 'lootops.me').toLowerCase()}`;
+        if (appFull === dLower) {
+          appsEngine.updateApp(app.id, { subdomain: `${app.subdomain}-transferred-${Date.now().toString().slice(-4)}` });
+          console.log(`[Domain Transfer] Transferred subdomain '${domain}' from App '${app.name}'`);
+        } else if (app.customDomain && app.customDomain.toLowerCase() === dLower) {
+          appsEngine.updateApp(app.id, { customDomain: "" });
+        }
+      }
+    } catch (appErr) {
+      console.warn("Error checking apps for domain transfer:", appErr.message);
+    }
+  }
+
   // Remove deleted domains from Cloudflare
   for (const domain of removedDomains) {
     try {
@@ -7957,18 +8194,94 @@ app.post("/api/deployments/projects/:id", requireAuth, async (req, res) => {
     }
   }
 
-  // Add new domains to Cloudflare instantly if running
+  // Add/Re-route new domains to Cloudflare instantly if running
   if (project.status === 'running' && project.port) {
     for (const domain of addedDomains) {
       try {
+        await cloudflareManager.deleteRoute(domain).catch(() => {});
         await cloudflareManager.addRoute(domain, project.port);
       } catch (e) {
-        console.warn(`Failed to instantly add new Cloudflare route for ${domain}:`, e.message);
+        console.warn(`Failed to instantly add/re-route Cloudflare route for ${domain}:`, e.message);
       }
     }
   }
   
   res.json({ success: true, project });
+});
+
+// Dedicated Domain Transfer Route
+app.post("/api/deployments/transfer-domain", requireAuth, async (req, res) => {
+  try {
+    let { domain, targetProjectId } = req.body;
+    if (!domain || !targetProjectId) {
+      return res.status(400).json({ error: "domain and targetProjectId are required" });
+    }
+    const cleanDomain = domain.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim().toLowerCase();
+    const targetProject = deploymentEngine.getProject(targetProjectId);
+    if (!targetProject) {
+      return res.status(404).json({ error: "Target project not found" });
+    }
+
+    let previousOwner = null;
+
+    // 1. Remove from other deployment projects
+    const allProjects = deploymentEngine.readProjects();
+    for (const otherProj of allProjects) {
+      if (otherProj.id !== targetProjectId && Array.isArray(otherProj.domains) && otherProj.domains.some(d => d && d.toLowerCase() === cleanDomain)) {
+        previousOwner = `Deployment '${otherProj.name || otherProj.id}'`;
+        const updatedDomains = otherProj.domains.filter(d => d && d.toLowerCase() !== cleanDomain);
+        deploymentEngine.updateProject(otherProj.id, { domains: updatedDomains });
+        console.log(`[Domain Transfer] Removed '${cleanDomain}' from ${otherProj.name}`);
+      }
+    }
+
+    // 2. Remove from Apps
+    try {
+      const apps = appsEngine.getApps();
+      for (const a of apps) {
+        const aFull = `${(a.subdomain || '').toLowerCase()}.${(a.baseDomain || 'lootops.me').toLowerCase()}`;
+        if (aFull === cleanDomain || (a.customDomain && a.customDomain.toLowerCase() === cleanDomain)) {
+          previousOwner = `App '${a.name || a.id}'`;
+          if (aFull === cleanDomain) {
+            appsEngine.updateApp(a.id, { subdomain: `${a.subdomain}-transferred-${Date.now().toString().slice(-4)}` });
+          } else {
+            appsEngine.updateApp(a.id, { customDomain: "" });
+          }
+          console.log(`[Domain Transfer] Transferred '${cleanDomain}' from App ${a.name}`);
+        }
+      }
+    } catch (e) {}
+
+    // 3. Add to target project
+    const targetDomains = Array.isArray(targetProject.domains) ? [...targetProject.domains] : [];
+    if (!targetDomains.some(d => d && d.toLowerCase() === cleanDomain)) {
+      targetDomains.push(cleanDomain);
+      deploymentEngine.updateProject(targetProjectId, { domains: targetDomains });
+    }
+
+    // 4. Update Cloudflare Route
+    try {
+      await cloudflareManager.deleteRoute(cleanDomain).catch(() => {});
+      if (targetProject.status === 'running' && targetProject.port) {
+        await cloudflareManager.addRoute(cleanDomain, targetProject.port);
+      }
+    } catch (cfErr) {
+      console.warn("Could not re-route Cloudflare tunnel for transferred domain:", cfErr.message);
+    }
+
+    const updatedTargetProject = deploymentEngine.getProject(targetProjectId);
+    res.json({
+      success: true,
+      message: previousOwner 
+        ? `Domain '${cleanDomain}' successfully transferred from ${previousOwner} to '${targetProject.name}'!`
+        : `Domain '${cleanDomain}' successfully added to '${targetProject.name}'!`,
+      previousOwner,
+      project: updatedTargetProject
+    });
+  } catch (err) {
+    console.error("Domain transfer error:", err);
+    res.status(500).json({ error: err.message || "Failed to transfer domain" });
+  }
 });
 
 app.delete("/api/deployments/projects/:id", requireAuth, async (req, res) => {
