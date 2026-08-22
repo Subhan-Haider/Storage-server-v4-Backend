@@ -35,6 +35,7 @@ const notesEngine = require("./notes_engine");
 const passwordsEngine = require("./passwords_engine");
 const appsEngine = require("./apps_engine");
 const createLfsRouter = require("./lfs_server");
+const systemConfig = require("./system_config");
 
 
 const app = express();
@@ -9106,6 +9107,226 @@ app.post("/api/cloudflare/restart", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
+// =====================
+// SYSTEM SETUP & ONBOARDING API
+// =====================
+app.get("/api/system/setup-status", (req, res) => {
+  try {
+    const config = systemConfig.getSystemConfig();
+    const cname = cloudflareManager.getTunnelCname();
+    const routes = cloudflareManager.getRoutes();
+    const dbData = readDb();
+    
+    res.json({
+      success: true,
+      setupCompleted: config.setupCompleted,
+      backendHostname: config.backendHostname,
+      backendPort: config.backendPort || PORT,
+      baseDomain: config.baseDomain,
+      frontendUrl: config.frontendUrl,
+      tunnel: {
+        ...config.tunnel,
+        cname,
+        routesCount: routes.length
+      },
+      allowedOrigins: dbData.settings?.allowedOrigins || config.allowedOrigins || [],
+      allowedEmails: dbData.settings?.allowedEmails || config.adminEmails || [],
+      systemInfo: {
+        platform: os.platform(),
+        uptime: process.uptime(),
+        nodeVersion: process.version
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get("/api/system/config", requireAuth, (req, res) => {
+  try {
+    const config = systemConfig.getSystemConfig();
+    res.json({ success: true, config });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/system/setup", async (req, res) => {
+  try {
+    // Check if auth token or valid API key is present
+    let isAuthorized = false;
+    let apiKeyHeader = req.headers["x-api-key"];
+    if (apiKeyHeader && apiKeyHeader === API_KEY) isAuthorized = true;
+
+    if (!isAuthorized) {
+      let token = req.headers["authorization"];
+      if (token && token.startsWith("Bearer ")) token = token.split(" ")[1];
+      if (token) {
+        try {
+          const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
+          if (decoded) isAuthorized = true;
+        } catch (e) {}
+      }
+    }
+
+    const currentConfig = systemConfig.getSystemConfig();
+    if (!currentConfig.setupCompleted) {
+      // First time setup is accessible to bootstrap the server
+      isAuthorized = true;
+    }
+
+    if (!isAuthorized) {
+      return res.status(401).json({ success: false, error: "Unauthorized. Admin credentials or API key required." });
+    }
+
+    const {
+      backendHostname,
+      baseDomain,
+      frontendUrl,
+      adminEmail,
+      allowedOrigins,
+      tunnelName,
+      tunnelToken,
+      credentialsFile,
+      autoConfigureTunnel
+    } = req.body;
+
+    const updates = {
+      setupCompleted: true
+    };
+
+    if (backendHostname) updates.backendHostname = backendHostname.trim().toLowerCase();
+    if (baseDomain) updates.baseDomain = baseDomain.trim().toLowerCase();
+    if (frontendUrl) updates.frontendUrl = frontendUrl.trim();
+
+    if (Array.isArray(allowedOrigins)) {
+      updates.allowedOrigins = allowedOrigins;
+      const db = readDb();
+      if (!db.settings) db.settings = {};
+      db.settings.allowedOrigins = Array.from(new Set([...(db.settings.allowedOrigins || []), ...allowedOrigins]));
+      writeDb(db);
+    }
+
+    if (adminEmail && typeof adminEmail === "string") {
+      const email = adminEmail.trim().toLowerCase();
+      updates.adminEmails = [email];
+      const db = readDb();
+      if (!db.settings) db.settings = {};
+      if (!db.settings.allowedEmails) db.settings.allowedEmails = [];
+      if (!db.settings.allowedEmails.includes(email)) {
+        db.settings.allowedEmails.push(email);
+      }
+      if (!db.users) db.users = {};
+      if (!db.users[email]) {
+        db.users[email] = { email, role: "super_admin", createdAt: new Date().toISOString() };
+      }
+      writeDb(db);
+    }
+
+    // Auto-configure tunnel if requested
+    let tunnelResult = null;
+    if (autoConfigureTunnel || tunnelToken || tunnelName) {
+      try {
+        tunnelResult = await cloudflareManager.setupTunnelConfig({
+          tunnelName: tunnelName || 'deploye',
+          token: tunnelToken,
+          credentialsFile,
+          backendHostname: updates.backendHostname || currentConfig.backendHostname,
+          backendPort: currentConfig.backendPort || PORT,
+          baseDomain: updates.baseDomain || currentConfig.baseDomain
+        });
+      } catch (tErr) {
+        console.warn("Tunnel setup warning:", tErr.message);
+        tunnelResult = { warning: tErr.message };
+      }
+    }
+
+    const saved = systemConfig.updateSystemConfig(updates);
+    res.json({
+      success: true,
+      message: "System setup successfully configured!",
+      config: saved,
+      tunnel: tunnelResult
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/system/tunnel/auto-setup", requireAuth, async (req, res) => {
+  try {
+    const { tunnelName, token, credentialsFile, backendHostname, baseDomain } = req.body;
+    const result = await cloudflareManager.setupTunnelConfig({
+      tunnelName,
+      token,
+      credentialsFile,
+      backendHostname,
+      baseDomain
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get("/api/system/tunnel/test", requireAuth, async (req, res) => {
+  try {
+    const result = await cloudflareManager.testTunnelConnection();
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Admin Origins endpoints for /setup HTML interface
+app.get("/admin/settings", (req, res) => {
+  const apiKey = req.headers["x-api-key"];
+  if (apiKey !== API_KEY) {
+    return res.status(401).json({ error: "Invalid API key" });
+  }
+  const db = readDb();
+  const sysConfig = systemConfig.getSystemConfig();
+  res.json({
+    allowedOrigins: db.settings?.allowedOrigins || [],
+    systemConfig: sysConfig
+  });
+});
+
+app.post("/admin/settings/origins", (req, res) => {
+  const apiKey = req.headers["x-api-key"];
+  if (apiKey !== API_KEY) {
+    return res.status(401).json({ error: "Invalid API key" });
+  }
+  const { origin } = req.body;
+  if (!origin) return res.status(400).json({ error: "Origin is required" });
+
+  const db = readDb();
+  if (!db.settings) db.settings = {};
+  if (!db.settings.allowedOrigins) db.settings.allowedOrigins = [];
+  if (!db.settings.allowedOrigins.includes(origin)) {
+    db.settings.allowedOrigins.push(origin);
+    writeDb(db);
+  }
+  res.json({ success: true, allowedOrigins: db.settings.allowedOrigins });
+});
+
+app.delete("/admin/settings/origins", (req, res) => {
+  const apiKey = req.headers["x-api-key"];
+  if (apiKey !== API_KEY) {
+    return res.status(401).json({ error: "Invalid API key" });
+  }
+  const { origin } = req.body;
+  if (!origin) return res.status(400).json({ error: "Origin is required" });
+
+  const db = readDb();
+  if (db.settings && db.settings.allowedOrigins) {
+    db.settings.allowedOrigins = db.settings.allowedOrigins.filter(o => o !== origin);
+    writeDb(db);
+  }
+  res.json({ success: true, allowedOrigins: db.settings?.allowedOrigins || [] });
+});
+
 
 // =====================
 // HEALTH & GENERAL

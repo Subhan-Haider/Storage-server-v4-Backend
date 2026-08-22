@@ -3,34 +3,65 @@ const path = require('path');
 const os = require('os');
 const yaml = require('yaml');
 const { exec } = require('child_process');
+const systemConfig = require('./system_config');
 
 const isWindows = os.platform() === 'win32';
-const DEFAULT_CONFIG_PATH = isWindows
-  ? path.join(os.homedir(), '.cloudflared', 'deployments-config.yml')
-  : '/home/subhan/.cloudflared/deployments-config.yml';
 
+// Discover default .cloudflared directory
+const defaultCloudflaredDir = path.join(os.homedir(), '.cloudflared');
+if (!fs.existsSync(defaultCloudflaredDir)) {
+  try { fs.mkdirSync(defaultCloudflaredDir, { recursive: true }); } catch (e) {}
+}
+
+const DEFAULT_CONFIG_PATH = path.join(defaultCloudflaredDir, 'deployments-config.yml');
 const CONFIG_PATH = process.env.CLOUDFLARE_TUNNEL_CONFIG || DEFAULT_CONFIG_PATH;
 
-// Ensure directory exists for local testing
+// Ensure directory exists
 const configDir = path.dirname(CONFIG_PATH);
 if (!fs.existsSync(configDir)) {
   fs.mkdirSync(configDir, { recursive: true });
 }
 
-// Create default file if it doesn't exist
-if (!fs.existsSync(CONFIG_PATH)) {
-  const defaultYaml = `tunnel: deploye
-credentials-file: /home/subhan/.cloudflared/9e06ff7a-bfa7-4c32-b05b-71996231cd6c.json
-
-ingress:
-  - service: http_status:404
-`;
-  fs.writeFileSync(CONFIG_PATH, defaultYaml, 'utf8');
+// Find credentials file dynamically if available
+function findCredentialsFile() {
+  try {
+    if (fs.existsSync(defaultCloudflaredDir)) {
+      const files = fs.readdirSync(defaultCloudflaredDir);
+      const jsonCred = files.find(f => f.endsWith('.json') && !f.startsWith('cert') && f.length >= 36);
+      if (jsonCred) {
+        return path.join(defaultCloudflaredDir, jsonCred);
+      }
+    }
+  } catch (e) {}
+  return path.join(defaultCloudflaredDir, '9e06ff7a-bfa7-4c32-b05b-71996231cd6c.json');
 }
 
+// Create default file if it doesn't exist
+function ensureConfigFile() {
+  if (!fs.existsSync(CONFIG_PATH)) {
+    const config = systemConfig.getSystemConfig();
+    const credPath = config.tunnel?.credentialsFile || findCredentialsFile();
+    const tunnelName = config.tunnel?.tunnelName || 'deploye';
+    const backendHost = config.backendHostname || 'storage.lootops.me';
+    const backendPort = config.backendPort || 5000;
+
+    const defaultYaml = `tunnel: ${tunnelName}
+credentials-file: ${credPath}
+
+ingress:
+  - hostname: ${backendHost}
+    service: http://127.0.0.1:${backendPort}
+  - service: http_status:404
+`;
+    fs.writeFileSync(CONFIG_PATH, defaultYaml, 'utf8');
+  }
+}
+
+ensureConfigFile();
+
 function readConfig() {
+  ensureConfigFile();
   const file = fs.readFileSync(CONFIG_PATH, 'utf8');
-  // Use yaml library to parse preserving document structure where possible
   const doc = yaml.parseDocument(file);
   return doc;
 }
@@ -65,15 +96,23 @@ function validateConfig(doc) {
 
 async function autoFixLocalhost() {
   try {
+    ensureConfigFile();
     const fileContent = fs.readFileSync(CONFIG_PATH, 'utf8');
     const doc = yaml.parseDocument(fileContent);
     const ingressNode = doc.get('ingress');
     if (ingressNode && ingressNode.items) {
       let changed = false;
-      let hasStorageRoute = false;
+      const config = systemConfig.getSystemConfig();
+      const primaryHost = config.backendHostname || 'storage.lootops.me';
+      const backendPort = config.backendPort || 5000;
+
+      let hasPrimaryRoute = false;
       ingressNode.items.forEach(item => {
-        if (item.has('hostname') && item.get('hostname') === 'storage.subhan.tech') {
-          hasStorageRoute = true;
+        if (item.has('hostname')) {
+          const h = item.get('hostname');
+          if (h === primaryHost || h === 'storage.subhan.tech' || h === 'storage.lootops.me') {
+            hasPrimaryRoute = true;
+          }
         }
         if (item.has('service')) {
           let svc = item.get('service');
@@ -83,50 +122,46 @@ async function autoFixLocalhost() {
           }
         }
       });
-      if (!hasStorageRoute) {
+
+      if (!hasPrimaryRoute && primaryHost) {
         const newRoute = doc.createNode({
-          hostname: 'storage.subhan.tech',
-          service: 'http://127.0.0.1:5000'
+          hostname: primaryHost,
+          service: `http://127.0.0.1:${backendPort}`
         });
         ingressNode.items.splice(ingressNode.items.length - 1, 0, newRoute);
         changed = true;
       }
-      if (changed) {
-        fs.writeFileSync(CONFIG_PATH, String(doc), 'utf8');
-        console.log("Auto-fixed localhost to 127.0.0.1 in Cloudflare config.");
-        await restartTunnel().catch(() => {});
-      }
 
       // Also auto-fix any App Domains that were accidentally pointing to 3000
-      let appRouteChanged = false;
       try {
         const appsEngine = require('./apps_engine');
         const apps = appsEngine.getApps();
         apps.forEach(app => {
-          let domain = app.customDomain || (app.subdomain + '.' + (app.baseDomain || 'lootops.me'));
+          let domain = app.customDomain || (app.subdomain + '.' + (app.baseDomain || config.baseDomain || 'lootops.me'));
           let found = ingressNode.items.find(i => i.has('hostname') && i.get('hostname') === domain);
           if (found) {
             let svc = found.get('service');
             if (svc && typeof svc === 'string' && svc.endsWith(':3000')) {
-              found.set('service', 'http://127.0.0.1:5000');
-              appRouteChanged = true;
+              found.set('service', `http://127.0.0.1:${backendPort}`);
+              changed = true;
             }
           }
         });
       } catch (e) {}
-      
-      if (appRouteChanged) {
+
+      if (changed) {
         fs.writeFileSync(CONFIG_PATH, String(doc), 'utf8');
-        console.log("Auto-fixed App Cloudflare routes from 3000 to 5000.");
+        console.log("Auto-fixed Cloudflare tunnel routes.");
         await restartTunnel().catch(() => {});
       }
     }
   } catch (e) {
-    console.error("Failed to auto-fix localhost:", e);
+    console.error("Failed to auto-fix tunnel config:", e);
   }
 }
 
 async function addRoute(hostname, port) {
+  ensureConfigFile();
   const fileContent = fs.readFileSync(CONFIG_PATH, 'utf8');
   const doc = yaml.parseDocument(fileContent);
   const ingressNode = doc.get('ingress');
@@ -155,18 +190,17 @@ async function addRoute(hostname, port) {
   // Backup before writing
   const backupPath = `${CONFIG_PATH}.backup_${Date.now()}`;
   fs.writeFileSync(backupPath, fileContent);
-
   fs.writeFileSync(CONFIG_PATH, newYaml);
 
   try {
     await restartTunnel();
   } catch (err) {
-    // Do not rollback if it's just a restart permission issue. The config is valid.
     throw new Error(`Config saved, but failed to restart tunnel. Error: ${err.message}`);
   }
 }
 
 async function deleteRoute(hostname) {
+  ensureConfigFile();
   const fileContent = fs.readFileSync(CONFIG_PATH, 'utf8');
   const doc = yaml.parseDocument(fileContent);
   const ingressNode = doc.get('ingress');
@@ -195,13 +229,11 @@ async function deleteRoute(hostname) {
 
   const backupPath = `${CONFIG_PATH}.backup_${Date.now()}`;
   fs.writeFileSync(backupPath, fileContent);
-
   fs.writeFileSync(CONFIG_PATH, newYaml);
 
   try {
     await restartTunnel();
   } catch (err) {
-    // Do not rollback if it's just a restart permission issue.
     throw new Error(`Config saved, but failed to restart tunnel. Error: ${err.message}`);
   }
 }
@@ -220,16 +252,13 @@ async function restartTunnel() {
       return;
     }
 
-    // First try pm2 restart tunnel (Since we now manage deployments tunnel via PM2)
+    // Try pm2 restart tunnel first
     exec("pm2 restart tunnel", (err) => {
       if (!err) return resolve();
 
-      // Fallback: Try systemctl (systemd-managed cloudflared)
-      // Use sudo -n to prevent hanging on password prompt if sudo is not passwordless
+      // Fallback: Try systemctl
       exec("sudo -n systemctl restart cloudflared", (err2) => {
         if (!err2) return resolve();
-
-        // If systemctl and pm2 fail, we cannot reliably restart a systemd service without sudo.
         console.warn("Could not restart cloudflared via pm2 or systemctl. Manual restart required.");
         reject(new Error("Failed to restart tunnel automatically (requires PM2 or passwordless sudo). Please run 'pm2 restart tunnel' manually."));
       });
@@ -239,14 +268,113 @@ async function restartTunnel() {
 
 function getTunnelCname() {
   try {
+    const config = systemConfig.getSystemConfig();
+    if (config.tunnel?.cname) return config.tunnel.cname;
+
     const doc = readConfig();
     const credFile = doc.toJSON()['credentials-file'];
     if (credFile) {
       const tunnelId = path.basename(credFile, '.json');
-      return `${tunnelId}.cfargotunnel.com`;
+      if (tunnelId && tunnelId.length >= 30) {
+        return `${tunnelId}.cfargotunnel.com`;
+      }
     }
-  } catch (e) { }
-  return "tunnel.lootops.me"; // fallback
+  } catch (e) {}
+  return "tunnel.lootops.me";
+}
+
+async function setupTunnelConfig({ tunnelName, token, credentialsFile, backendHostname, backendPort = 5000, baseDomain }) {
+  const config = systemConfig.getSystemConfig();
+  const name = tunnelName || config.tunnel?.tunnelName || 'deploye';
+  const credPath = credentialsFile || config.tunnel?.credentialsFile || findCredentialsFile();
+  const host = backendHostname || config.backendHostname || 'storage.lootops.me';
+  const port = backendPort || config.backendPort || 5000;
+
+  // Build clean YAML configuration
+  const newConfigDoc = yaml.parseDocument(`tunnel: ${name}
+credentials-file: ${credPath}
+
+ingress:
+  - hostname: ${host}
+    service: http://127.0.0.1:${port}
+  - service: http_status:404
+`);
+
+  validateConfig(newConfigDoc);
+
+  if (fs.existsSync(CONFIG_PATH)) {
+    fs.writeFileSync(`${CONFIG_PATH}.backup_${Date.now()}`, fs.readFileSync(CONFIG_PATH, 'utf8'));
+  }
+  fs.writeFileSync(CONFIG_PATH, String(newConfigDoc), 'utf8');
+
+  // Update system configuration
+  systemConfig.updateSystemConfig({
+    backendHostname: host,
+    backendPort: port,
+    baseDomain: baseDomain || config.baseDomain,
+    tunnel: {
+      enabled: true,
+      tunnelName: name,
+      token: token || config.tunnel?.token || '',
+      credentialsFile: credPath,
+      cname: getTunnelCname()
+    }
+  });
+
+  try {
+    await restartTunnel();
+  } catch (e) {
+    console.warn("Tunnel restart warning during setup:", e.message);
+  }
+
+  return {
+    success: true,
+    cname: getTunnelCname(),
+    configPath: CONFIG_PATH,
+    routes: getRoutes()
+  };
+}
+
+async function testTunnelConnection() {
+  return new Promise((resolve) => {
+    if (isWindows) {
+      return resolve({
+        installed: true,
+        serviceRunning: true,
+        configValid: true,
+        cname: getTunnelCname(),
+        routesCount: getRoutes().length,
+        platform: 'win32 (mocked)'
+      });
+    }
+
+    exec('which cloudflared', (err1, stdout1) => {
+      const installed = !err1 && !!stdout1.trim();
+      exec('pm2 jlist', (err2, stdout2) => {
+        let pm2Running = false;
+        try {
+          const list = JSON.parse(stdout2);
+          pm2Running = list.some(p => p.name === 'tunnel' && p.pm2_env?.status === 'online');
+        } catch (e) {}
+
+        let configValid = false;
+        try {
+          const doc = readConfig();
+          validateConfig(doc);
+          configValid = true;
+        } catch (e) {}
+
+        resolve({
+          installed,
+          serviceRunning: pm2Running,
+          configValid,
+          cname: getTunnelCname(),
+          routesCount: getRoutes().length,
+          platform: os.platform()
+        });
+      });
+    });
+  });
 }
 
 module.exports = {
@@ -258,5 +386,7 @@ module.exports = {
   restartTunnel,
   getTunnelCname,
   autoFixLocalhost,
+  setupTunnelConfig,
+  testTunnelConnection,
   CONFIG_PATH
 };

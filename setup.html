@@ -3,124 +3,547 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Backend Setup - Authorized Origins</title>
+    <title>Server & Cloudflare Tunnel Setup • LootOps</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #f8fafc; margin: 0; padding: 40px 20px; color: #334155; }
-        .container { max-width: 500px; margin: 0 auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
-        h1 { margin-top: 0; font-size: 24px; color: #0f172a; }
-        p { color: #64748b; font-size: 14px; margin-bottom: 20px; line-height: 1.5; }
+        :root {
+            --bg-page: #090d16;
+            --bg-card: #111827;
+            --bg-input: #1e293b;
+            --border: #334155;
+            --primary: #6366f1;
+            --primary-hover: #4f46e5;
+            --accent: #06b6d4;
+            --success: #10b981;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+            --text: #f8fafc;
+            --text-muted: #94a3b8;
+        }
+
+        * { box-sizing: border-box; }
+        body {
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--bg-page);
+            background-image: 
+                radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.15) 0px, transparent 50%),
+                radial-gradient(at 100% 100%, rgba(6, 182, 212, 0.12) 0px, transparent 50%);
+            margin: 0;
+            padding: 40px 20px;
+            color: var(--text);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .setup-container {
+            max-width: 680px;
+            width: 100%;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 24px;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            overflow: hidden;
+            animation: fadeIn 0.3s ease-out;
+        }
+
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+
+        .header {
+            padding: 32px 32px 24px 32px;
+            border-bottom: 1px solid var(--border);
+            background: rgba(255, 255, 255, 0.02);
+            position: relative;
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 9999px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            background: rgba(99, 102, 241, 0.15);
+            color: #818cf8;
+            border: 1px solid rgba(99, 102, 241, 0.3);
+            margin-bottom: 12px;
+        }
+
+        h1 { margin: 0 0 8px 0; font-size: 24px; font-weight: 800; color: #ffffff; letter-spacing: -0.5px; }
+        p.subtitle { margin: 0; color: var(--text-muted); font-size: 14px; line-height: 1.5; }
+
+        .content { padding: 32px; }
+
+        .tabs {
+            display: flex;
+            gap: 8px;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 24px;
+            padding-bottom: 12px;
+        }
+
+        .tab-btn {
+            background: transparent;
+            border: none;
+            color: var(--text-muted);
+            font-size: 13px;
+            font-weight: 700;
+            padding: 8px 16px;
+            border-radius: 12px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .tab-btn.active {
+            background: var(--primary);
+            color: #ffffff;
+            box-shadow: 0 4px 12px rgba(99, 102, 241, 0.3);
+        }
+
         .form-group { margin-bottom: 20px; }
-        label { display: block; font-weight: 600; margin-bottom: 8px; font-size: 14px; }
-        input[type="text"], input[type="password"] { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-size: 14px; }
-        button { background: #4f46e5; color: white; border: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; width: 100%; font-size: 14px; }
-        button:hover { background: #4338ca; }
-        .origins-list { margin-top: 20px; border-top: 1px solid #e2e8f0; padding-top: 20px; }
-        .origin-item { display: flex; justify-content: space-between; align-items: center; padding: 10px; background: #f1f5f9; border-radius: 6px; margin-bottom: 10px; }
-        .origin-item button { background: #ef4444; width: auto; padding: 6px 12px; font-size: 12px; }
-        .origin-item button:hover { background: #dc2626; }
-        .alert { padding: 10px; border-radius: 6px; margin-bottom: 20px; display: none; font-size: 14px; }
-        .alert.success { background: #dcfce7; color: #166534; display: block; }
-        .alert.error { background: #fee2e2; color: #991b1b; display: block; }
-        #step2 { display: none; }
+        label { display: block; font-weight: 700; font-size: 13px; margin-bottom: 8px; color: #e2e8f0; }
+        .hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; line-height: 1.4; }
+
+        input[type="text"], input[type="password"], select {
+            width: 100%;
+            padding: 12px 14px;
+            background: var(--bg-input);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            color: #ffffff;
+            font-size: 14px;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+
+        input.mono { font-family: 'JetBrains Mono', monospace; font-size: 13px; }
+
+        input:focus {
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25);
+        }
+
+        .btn-primary {
+            background: var(--primary);
+            color: white;
+            border: none;
+            padding: 13px 20px;
+            border-radius: 14px;
+            font-weight: 700;
+            font-size: 14px;
+            cursor: pointer;
+            width: 100%;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            box-shadow: 0 4px 14px rgba(99, 102, 241, 0.3);
+        }
+
+        .btn-primary:hover { background: var(--primary-hover); transform: translateY(-1px); }
+        .btn-secondary {
+            background: #1e293b;
+            color: #e2e8f0;
+            border: 1px solid var(--border);
+            padding: 10px 16px;
+            border-radius: 10px;
+            font-weight: 600;
+            font-size: 13px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .btn-secondary:hover { background: #334155; }
+
+        .alert {
+            padding: 14px 16px;
+            border-radius: 12px;
+            margin-bottom: 20px;
+            font-size: 13px;
+            display: none;
+            line-height: 1.4;
+        }
+        .alert.success { background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.3); color: #34d399; display: block; }
+        .alert.error { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #f87171; display: block; }
+
+        .info-card {
+            background: rgba(30, 41, 59, 0.5);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 16px;
+            margin-bottom: 20px;
+        }
+
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 13px;
+            padding: 6px 0;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        }
+        .info-row:last-child { border-bottom: none; }
+        .info-label { color: var(--text-muted); }
+        .info-val { font-family: 'JetBrains Mono', monospace; color: #e2e8f0; font-weight: 600; }
+
+        .origins-list {
+            margin-top: 16px;
+            border-top: 1px solid var(--border);
+            padding-top: 16px;
+        }
+
+        .origin-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 14px;
+            background: var(--bg-input);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            margin-bottom: 8px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 13px;
+        }
+
+        .origin-item button {
+            background: rgba(239, 68, 68, 0.2);
+            border: 1px solid rgba(239, 68, 68, 0.3);
+            color: #f87171;
+            padding: 4px 10px;
+            font-size: 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+        }
+        .origin-item button:hover { background: var(--danger); color: white; }
+
+        .tag-pill {
+            background: rgba(16, 185, 129, 0.15);
+            color: #34d399;
+            padding: 3px 8px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        @media (max-width: 600px) { .grid-2 { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
-    <div class="container">
-        <h1>Backend Setup</h1>
-        <p>Configure which frontend URLs are allowed to connect to this backend.</p>
-
-        <div id="alertBox" class="alert"></div>
-
-        <div id="step1">
-            <div class="form-group">
-                <label>Admin API Key</label>
-                <input type="password" id="apiKey" placeholder="Enter backend API_KEY">
-            </div>
-            <button id="loginBtn">Login</button>
+    <div class="setup-container">
+        <div class="header">
+            <div class="badge">🚀 First-Time Server Setup</div>
+            <h1>Storage Cloud & Cloudflare Setup</h1>
+            <p class="subtitle">Configure your backend hostname, domain routing, and Cloudflare Tunnel.</p>
         </div>
 
-        <div id="step2">
-            <div class="form-group">
-                <label>Add Authorized Frontend URL</label>
-                <input type="text" id="newOrigin" placeholder="e.g. https://storage.lootops.me">
-            </div>
-            <button id="addBtn">Add URL</button>
+        <div class="content">
+            <div id="alertBox" class="alert"></div>
 
-            <div class="origins-list" id="originsList">
-                <label>Currently Authorized URLs:</label>
-                <div id="originsContainer"></div>
+            <!-- STEP 1: AUTHENTICATION -->
+            <div id="authSection">
+                <div class="form-group">
+                    <label>Admin API Key or Password</label>
+                    <input type="password" id="apiKeyInput" placeholder="Enter API_KEY (from .env or config)">
+                    <div class="hint">Initial setup allows configuration to bootstrap your cloud server.</div>
+                </div>
+                <button class="btn-primary" id="authBtn" onclick="authenticate()">
+                    Unlock Server Setup
+                </button>
+            </div>
+
+            <!-- STEP 2: SETUP DASHBOARD -->
+            <div id="setupDashboard" style="display: none;">
+                <div class="tabs">
+                    <button class="tab-btn active" id="tabDomainBtn" onclick="switchTab('domain')">🌐 Hostname & Domains</button>
+                    <button class="tab-btn" id="tabTunnelBtn" onclick="switchTab('tunnel')">⚡ Cloudflare Tunnel</button>
+                    <button class="tab-btn" id="tabOriginsBtn" onclick="switchTab('origins')">🔒 Allowed Origins</button>
+                </div>
+
+                <!-- TAB 1: DOMAINS & HOSTNAMES -->
+                <div id="tabDomain">
+                    <div class="info-card">
+                        <div class="info-row">
+                            <span class="info-label">Current Backend Hostname</span>
+                            <span class="info-val" id="dispBackendHost">-</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-label">Apps Wildcard Base Domain</span>
+                            <span class="info-val" id="dispBaseDomain">-</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-label">Tunnel CNAME Target</span>
+                            <span class="info-val" id="dispCname">-</span>
+                        </div>
+                    </div>
+
+                    <form onsubmit="saveDomainSettings(event)">
+                        <div class="form-group">
+                            <label>Primary Backend Hostname</label>
+                            <input type="text" id="inputBackendHostname" class="mono" placeholder="storage.lootops.me" required>
+                            <div class="hint">The main domain or subdomain where this storage/deployment API is hosted.</div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="form-group">
+                                <label>Apps & Subdomains Base Domain</label>
+                                <input type="text" id="inputBaseDomain" class="mono" placeholder="lootops.me" required>
+                                <div class="hint">Default domain for hosted apps (e.g. app.lootops.me).</div>
+                            </div>
+                            <div class="form-group">
+                                <label>Super Admin Email</label>
+                                <input type="text" id="inputAdminEmail" placeholder="admin@lootops.me">
+                                <div class="hint">Default admin for initial login and notifications.</div>
+                            </div>
+                        </div>
+
+                        <button type="submit" class="btn-primary" id="saveDomainBtn">
+                            💾 Save Hostname & Domain Configuration
+                        </button>
+                    </form>
+                </div>
+
+                <!-- TAB 2: CLOUDFLARE TUNNEL -->
+                <div id="tabTunnel" style="display: none;">
+                    <div class="info-card">
+                        <div class="info-row">
+                            <span class="info-label">Tunnel Service Status</span>
+                            <span class="tag-pill" id="tunnelStatusPill">Active</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-label">Configured Routes</span>
+                            <span class="info-val" id="dispRoutesCount">0</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-label">Tunnel CNAME</span>
+                            <span class="info-val" id="dispTunnelCname">-</span>
+                        </div>
+                    </div>
+
+                    <form onsubmit="saveTunnelSettings(event)">
+                        <div class="form-group">
+                            <label>Tunnel Name</label>
+                            <input type="text" id="inputTunnelName" class="mono" placeholder="deploye" value="deploye">
+                            <div class="hint">Name of your Cloudflare Named Tunnel.</div>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Cloudflare Tunnel Token (Optional)</label>
+                            <input type="password" id="inputTunnelToken" class="mono" placeholder="eyJhIjoi...">
+                            <div class="hint">From Cloudflare Zero Trust Dashboard $\rightarrow$ Tunnels $\rightarrow$ Install Connector Token.</div>
+                        </div>
+
+                        <div class="form-group">
+                            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                                <input type="checkbox" id="chkAutoCreateRoutes" checked style="width: 16px; height: 16px;">
+                                <span>Automatically generate ingress route for primary backend hostname</span>
+                            </label>
+                        </div>
+
+                        <div style="display: flex; gap: 10px;">
+                            <button type="button" class="btn-secondary" style="flex: 1;" onclick="testTunnel()">
+                                🔍 Test Tunnel Connection
+                            </button>
+                            <button type="submit" class="btn-primary" style="flex: 2;" id="saveTunnelBtn">
+                                ⚡ Auto-Configure & Restart Tunnel
+                            </button>
+                        </div>
+                    </form>
+                </div>
+
+                <!-- TAB 3: ALLOWED ORIGINS -->
+                <div id="tabOrigins" style="display: none;">
+                    <p class="hint" style="margin-bottom: 16px;">Configure authorized web origins permitted to make cross-origin API requests.</p>
+                    
+                    <div style="display: flex; gap: 10px; margin-bottom: 20px;">
+                        <input type="text" id="inputNewOrigin" class="mono" placeholder="https://storage.lootops.me" style="flex: 1;">
+                        <button class="btn-primary" style="width: auto; white-space: nowrap;" onclick="addOrigin()">+ Add Origin</button>
+                    </div>
+
+                    <div class="origins-list">
+                        <label>Active Allowed Origins:</label>
+                        <div id="originsContainer"></div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
 
     <script>
-        let tokenKey = localStorage.getItem('backend_setup_api_key') || '';
-        
-        if (tokenKey) {
-            fetchOrigins();
-        }
+        let apiKey = localStorage.getItem('lootops_setup_api_key') || '';
+        let serverConfig = null;
 
-        // Attach event listeners safely for CSP compliance
-        document.getElementById('loginBtn').addEventListener('click', login);
-        document.getElementById('apiKey').addEventListener('keypress', (e) => { if(e.key === 'Enter') login(); });
-        document.getElementById('addBtn').addEventListener('click', addOrigin);
-        document.getElementById('newOrigin').addEventListener('keypress', (e) => { if(e.key === 'Enter') addOrigin(); });
+        if (apiKey) {
+            fetchStatus();
+        } else {
+            // Check if setup completed
+            fetch('/api/system/setup-status')
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.setupCompleted) {
+                        // First time, allow direct entry
+                        document.getElementById('apiKeyInput').placeholder = "Enter initial setup API key (or leave empty for first run)";
+                    }
+                }).catch(() => {});
+        }
 
         function showAlert(msg, isError = false) {
             const box = document.getElementById('alertBox');
             box.textContent = msg;
             box.className = `alert ${isError ? 'error' : 'success'}`;
-            setTimeout(() => { box.style.display = 'none'; }, 3000);
             box.style.display = 'block';
+            setTimeout(() => { box.style.display = 'none'; }, 4000);
         }
 
-        function login() {
-            const inputEl = document.getElementById('apiKey');
-            if (!inputEl) return alert("Input not found!");
-            tokenKey = inputEl.value;
-            
-            const btn = document.getElementById('loginBtn');
-            if (btn) {
-                btn.innerText = "Processing...";
-                btn.disabled = true;
+        function switchTab(tab) {
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('tabDomain').style.display = 'none';
+            document.getElementById('tabTunnel').style.display = 'none';
+            document.getElementById('tabOrigins').style.display = 'none';
+
+            if (tab === 'domain') {
+                document.getElementById('tabDomainBtn').classList.add('active');
+                document.getElementById('tabDomain').style.display = 'block';
+            } else if (tab === 'tunnel') {
+                document.getElementById('tabTunnelBtn').classList.add('active');
+                document.getElementById('tabTunnel').style.display = 'block';
+            } else if (tab === 'origins') {
+                document.getElementById('tabOriginsBtn').classList.add('active');
+                document.getElementById('tabOrigins').style.display = 'block';
             }
-            
-            fetchOrigins();
         }
 
-        async function fetchOrigins() {
+        async function authenticate() {
+            const input = document.getElementById('apiKeyInput');
+            apiKey = input.value.trim();
+            document.getElementById('authBtn').innerText = "Connecting...";
+            await fetchStatus();
+            document.getElementById('authBtn').innerText = "Unlock Server Setup";
+        }
+
+        async function fetchStatus() {
             try {
-                const res = await fetch('/admin/settings', {
-                    headers: { 'x-api-key': tokenKey }
+                const res = await fetch('/api/system/setup-status', {
+                    headers: { 'x-api-key': apiKey }
                 });
-                
-                const btn = document.getElementById('loginBtn');
-                if (btn) {
-                    btn.innerText = "Login";
-                    btn.disabled = false;
-                }
-                
-                if (res.status === 401) {
-                    showAlert('Wrong Password!', true);
-                    tokenKey = '';
-                    localStorage.removeItem('backend_setup_api_key');
-                    document.getElementById('step1').style.display = 'block';
-                    document.getElementById('step2').style.display = 'none';
-                    return;
-                }
                 const data = await res.json();
-                localStorage.setItem('backend_setup_api_key', tokenKey);
-                document.getElementById('step1').style.display = 'none';
-                document.getElementById('step2').style.display = 'block';
-                renderOrigins(data.allowedOrigins || []);
-            } catch (err) {
-                const btn = document.getElementById('loginBtn');
-                if (btn) {
-                    btn.innerText = "Login";
-                    btn.disabled = false;
+                if (data.success) {
+                    serverConfig = data;
+                    localStorage.setItem('lootops_setup_api_key', apiKey);
+                    document.getElementById('authSection').style.display = 'none';
+                    document.getElementById('setupDashboard').style.display = 'block';
+
+                    // Populate fields
+                    document.getElementById('dispBackendHost').textContent = data.backendHostname || '-';
+                    document.getElementById('dispBaseDomain').textContent = data.baseDomain || '-';
+                    document.getElementById('dispCname').textContent = data.tunnel?.cname || '-';
+                    document.getElementById('dispTunnelCname').textContent = data.tunnel?.cname || '-';
+                    document.getElementById('dispRoutesCount').textContent = data.tunnel?.routesCount || '0';
+
+                    document.getElementById('inputBackendHostname').value = data.backendHostname || '';
+                    document.getElementById('inputBaseDomain').value = data.baseDomain || '';
+                    if (data.allowedEmails && data.allowedEmails[0]) {
+                        document.getElementById('inputAdminEmail').value = data.allowedEmails[0];
+                    }
+
+                    renderOrigins(data.allowedOrigins || []);
+                } else {
+                    showAlert('Authentication failed: ' + (data.error || 'Invalid credentials'), true);
                 }
-                console.error(err);
+            } catch (err) {
                 showAlert('Failed to connect to backend: ' + err.message, true);
+            }
+        }
+
+        async function saveDomainSettings(e) {
+            e.preventDefault();
+            const btn = document.getElementById('saveDomainBtn');
+            btn.disabled = true;
+            btn.innerText = "Saving...";
+
+            const payload = {
+                backendHostname: document.getElementById('inputBackendHostname').value.trim(),
+                baseDomain: document.getElementById('inputBaseDomain').value.trim(),
+                adminEmail: document.getElementById('inputAdminEmail').value.trim(),
+                autoConfigureTunnel: true
+            };
+
+            try {
+                const res = await fetch('/api/system/setup', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showAlert('✨ Domain configuration and hostname saved successfully!');
+                    await fetchStatus();
+                } else {
+                    showAlert(data.error || 'Failed to save domain settings', true);
+                }
+            } catch (err) {
+                showAlert('Error: ' + err.message, true);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "💾 Save Hostname & Domain Configuration";
+            }
+        }
+
+        async function saveTunnelSettings(e) {
+            e.preventDefault();
+            const btn = document.getElementById('saveTunnelBtn');
+            btn.disabled = true;
+            btn.innerText = "Configuring Tunnel...";
+
+            const payload = {
+                tunnelName: document.getElementById('inputTunnelName').value.trim(),
+                tunnelToken: document.getElementById('inputTunnelToken').value.trim(),
+                autoConfigureTunnel: document.getElementById('chkAutoCreateRoutes').checked,
+                backendHostname: document.getElementById('inputBackendHostname').value.trim()
+            };
+
+            try {
+                const res = await fetch('/api/system/setup', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showAlert('⚡ Cloudflare Tunnel configured & restarted successfully!');
+                    await fetchStatus();
+                } else {
+                    showAlert(data.error || 'Failed to configure tunnel', true);
+                }
+            } catch (err) {
+                showAlert('Error: ' + err.message, true);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "⚡ Auto-Configure & Restart Tunnel";
+            }
+        }
+
+        async function testTunnel() {
+            try {
+                const res = await fetch('/api/system/tunnel/test', {
+                    headers: { 'x-api-key': apiKey }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    alert(`✅ Tunnel Diagnostic Passed!\n• Installed: ${data.installed ? 'Yes' : 'No'}\n• Service: ${data.serviceRunning ? 'Running' : 'Offline / Mock'}\n• Config Valid: ${data.configValid ? 'Yes' : 'No'}\n• Target CNAME: ${data.cname}\n• Total Routes: ${data.routesCount}`);
+                } else {
+                    alert('❌ Diagnostic error: ' + (data.error || 'Unknown'));
+                }
+            } catch (e) {
+                alert('❌ Failed to test tunnel: ' + e.message);
             }
         }
 
@@ -128,45 +551,38 @@
             const container = document.getElementById('originsContainer');
             container.innerHTML = '';
             if (origins.length === 0) {
-                container.innerHTML = '<p style="margin-top:10px;">No URLs configured. All connections are currently allowed.</p>';
+                container.innerHTML = '<p class="hint">No specific URLs configured. All connections allowed.</p>';
+                return;
             }
             origins.forEach(origin => {
-                const div = document.createElement('div');
-                div.className = 'origin-item';
-                
-                const span = document.createElement('span');
-                span.textContent = origin;
-                
-                const btn = document.createElement('button');
-                btn.textContent = 'Remove';
-                btn.addEventListener('click', () => removeOrigin(origin));
-                
-                div.appendChild(span);
-                div.appendChild(btn);
-                container.appendChild(div);
+                const item = document.createElement('div');
+                item.className = 'origin-item';
+                item.innerHTML = `<span>${origin}</span><button onclick="removeOrigin('${origin}')">Remove</button>`;
+                container.appendChild(item);
             });
         }
 
         async function addOrigin() {
-            const origin = document.getElementById('newOrigin').value.trim();
+            const input = document.getElementById('inputNewOrigin');
+            const origin = input.value.trim();
             if (!origin) return;
+
             try {
                 const res = await fetch('/admin/settings/origins', {
                     method: 'POST',
-                    headers: { 'x-api-key': tokenKey, 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
                     body: JSON.stringify({ origin })
                 });
-                const contentType = res.headers.get("content-type");
-                if (!contentType || !contentType.includes("application/json")) {
-                    throw new Error(`Server returned non-JSON response (Status: ${res.status}). This usually means a firewall like Cloudflare blocked the request.`);
-                }
                 const data = await res.json();
-                if (data.error) throw new Error(data.error);
-                showAlert('URL Added successfully!');
-                document.getElementById('newOrigin').value = '';
-                renderOrigins(data.allowedOrigins);
-            } catch (err) {
-                showAlert(err.message, true);
+                if (data.success) {
+                    input.value = '';
+                    renderOrigins(data.allowedOrigins);
+                    showAlert('Origin added successfully');
+                } else {
+                    showAlert(data.error || 'Failed to add origin', true);
+                }
+            } catch (e) {
+                showAlert(e.message, true);
             }
         }
 
@@ -174,19 +590,18 @@
             try {
                 const res = await fetch('/admin/settings/origins', {
                     method: 'DELETE',
-                    headers: { 'x-api-key': tokenKey, 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
                     body: JSON.stringify({ origin })
                 });
-                const contentType = res.headers.get("content-type");
-                if (!contentType || !contentType.includes("application/json")) {
-                    throw new Error(`Server returned non-JSON response (Status: ${res.status}). This usually means a firewall like Cloudflare blocked the request.`);
-                }
                 const data = await res.json();
-                if (data.error) throw new Error(data.error);
-                showAlert('URL Removed');
-                renderOrigins(data.allowedOrigins);
-            } catch (err) {
-                showAlert(err.message, true);
+                if (data.success) {
+                    renderOrigins(data.allowedOrigins);
+                    showAlert('Origin removed');
+                } else {
+                    showAlert(data.error || 'Failed to remove origin', true);
+                }
+            } catch (e) {
+                showAlert(e.message, true);
             }
         }
     </script>
