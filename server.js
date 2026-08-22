@@ -8404,8 +8404,8 @@ app.get("/api/deployments/export-backup", requireAuth, (req, res) => {
   res.json(backup);
 });
 
-// All Projects Full Archive (.zip) - Defined BEFORE :id to avoid route collision
-app.get(["/api/deployments/export-zip", "/api/deployments/backup/zip", "/api/deployments/fleet-backup.zip", "/api/deployments/export-all-zip"], requireAuth, (req, res) => {
+// ── EXPORT ZIP BACKUPS ───────────────────────────────────────────────────────
+const handleExportAllZip = (req, res) => {
   try {
     const backup = deploymentEngine.exportAllProjectsBackup();
     const zipName = `lootops-all-deployments-full-archive-${new Date().toISOString().slice(0, 10)}.zip`;
@@ -8447,7 +8447,6 @@ app.get(["/api/deployments/export-zip", "/api/deployments/backup/zip", "/api/dep
       const physicalDir = path.join(deploymentEngine.APPS_DIR, proj.id);
       if (fs.existsSync(physicalDir) && fs.statSync(physicalDir).isDirectory()) {
         archive.directory(physicalDir, `${projFolder}/src`, (entry) => {
-          // Exclude bulky node_modules and .git
           if (entry.name.includes("node_modules") || entry.name.includes(".git") || entry.name.includes(".next/cache") || entry.name.includes(".next\\cache")) {
             return false;
           }
@@ -8463,10 +8462,9 @@ app.get(["/api/deployments/export-zip", "/api/deployments/backup/zip", "/api/dep
       res.status(500).json({ error: "Failed to create deployments ZIP archive: " + err.message });
     }
   }
-});
+};
 
-// Single Project Full Backup (.zip)
-app.get(["/api/deployments/export-zip/:id", "/api/deployments/backup/:id", "/api/deployments/backup-zip/:id"], requireAuth, (req, res) => {
+const handleExportSingleZip = (req, res) => {
   try {
     const project = deploymentEngine.getProject(req.params.id);
     if (!project) return res.status(404).json({ error: "Project not found" });
@@ -8547,7 +8545,19 @@ To restore: Upload this .zip in LootOps Deployments -> Restore / Deploy from Bac
       res.status(500).json({ error: "Failed to export project backup: " + err.message });
     }
   }
-});
+};
+
+// Explicit route registrations for fleet archive
+app.get("/api/deployments/export-zip", requireAuth, handleExportAllZip);
+app.get("/api/deployments/backup/zip", requireAuth, handleExportAllZip);
+app.get("/api/deployments/fleet-backup.zip", requireAuth, handleExportAllZip);
+app.get("/api/deployments/export-all-zip", requireAuth, handleExportAllZip);
+app.get("/api/deployments/backup-fleet", requireAuth, handleExportAllZip);
+
+// Explicit route registrations for single project archive
+app.get("/api/deployments/export-zip/:id", requireAuth, handleExportSingleZip);
+app.get("/api/deployments/backup/:id", requireAuth, handleExportSingleZip);
+app.get("/api/deployments/backup-zip/:id", requireAuth, handleExportSingleZip);
 
 // Restore / Deploy from Backup (.zip or JSON)
 app.post(["/api/deployments/restore", "/api/deployments/restore/:id"], requireAuth, uploadDeployMemory.single("file"), async (req, res) => {
