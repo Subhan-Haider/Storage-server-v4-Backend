@@ -8550,14 +8550,16 @@ app.get("/api/deployments/export-zip", requireAuth, (req, res) => {
 });
 
 // Restore / Deploy from Backup (.zip or JSON)
-app.post("/api/deployments/restore", requireAuth, uploadDeployMemory.single("file"), async (req, res) => {
+app.post(["/api/deployments/restore", "/api/deployments/restore/:id"], requireAuth, uploadDeployMemory.single("file"), async (req, res) => {
   try {
+    const targetProjectId = req.params.id || req.body.targetProjectId || null;
     const keepDomains = req.body.keepDomains !== "false" && req.body.keepDomains !== false;
     const autoDeploy = req.body.autoDeploy !== "false" && req.body.autoDeploy !== false;
     const overwrite = req.body.overwrite === "true" || req.body.overwrite === true;
 
     if (req.file && req.file.buffer) {
       const result = await deploymentEngine.restoreFromZipBuffer(req.file.buffer, {
+        targetProjectId,
         keepDomains,
         autoDeploy,
         overwrite

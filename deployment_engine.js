@@ -1235,17 +1235,79 @@ async function restoreFromZipBuffer(buffer, options = {}) {
 
   // Check for fleet manifest or single project manifest
   let fleetManifestEntry = zipEntries.find(e => e.entryName === "projects_manifest.json" || e.entryName === "lootops-fleet-manifest.json");
-  let singleManifestEntry = zipEntries.find(e => e.entryName === "project_config.json" || e.entryName === "lootops-manifest.json" || e.entryName === "manifest.json");
+  let singleManifestEntry = zipEntries.find(e => e.entryName === "project_config.json" || e.entryName === "lootops-manifest.json" || e.entryName === "manifest.json" || e.entryName.endsWith("/project_config.json") || e.entryName.endsWith("/lootops-manifest.json"));
 
   const restoredProjects = [];
+  const existingProjects = readProjects();
 
+  // Mode 1: Restore directly into an existing target project ID
+  if (options.targetProjectId) {
+    const targetProject = getProject(options.targetProjectId);
+    if (!targetProject) throw new Error("Target project not found to restore into: " + options.targetProjectId);
+
+    const projectDir = path.join(APPS_DIR, options.targetProjectId);
+    fs.mkdirSync(projectDir, { recursive: true });
+
+    // Detect common top-level directory wrapper
+    const nonDirEntries = zipEntries.filter(e => !e.isDirectory);
+    let commonPrefix = "";
+    if (nonDirEntries.length > 0) {
+      const firstParts = nonDirEntries[0].entryName.split("/");
+      if (firstParts.length > 1) {
+        const potentialPrefix = firstParts[0] + "/";
+        const allSharePrefix = nonDirEntries.every(e => e.entryName.startsWith(potentialPrefix));
+        if (allSharePrefix) commonPrefix = potentialPrefix;
+      }
+    }
+
+    for (const entry of zipEntries) {
+      if (entry.isDirectory) continue;
+      let name = entry.entryName;
+      if (commonPrefix && name.startsWith(commonPrefix)) {
+        name = name.slice(commonPrefix.length);
+      }
+      if (name === "project_config.json" || name === "lootops-manifest.json" || name === "manifest.json" || name === "README_BACKUP.txt" || name === ".env.backup") continue;
+      if (name.startsWith("src/")) name = name.slice(4);
+      else if (name.startsWith("source/")) name = name.slice(7);
+
+      const targetPath = path.join(projectDir, name);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, entry.getData());
+    }
+
+    // Read index.html if static or raw
+    if (fs.existsSync(path.join(projectDir, "index.html"))) {
+      try {
+        targetProject.rawContent = fs.readFileSync(path.join(projectDir, "index.html"), "utf8");
+      } catch (e) {}
+    }
+
+    updateProject(targetProject.id, { updatedAt: new Date().toISOString() });
+    restoredProjects.push(targetProject);
+
+    if (autoDeploy) {
+      deployProject(targetProject.id).catch(err => console.error("Auto deploy failed for restored target project:", err));
+    }
+
+    return {
+      success: true,
+      restoredCount: 1,
+      projects: [targetProject]
+    };
+  }
+
+  // Mode 2: Single Project Backup with Manifest
   if (singleManifestEntry) {
     const rawJson = zip.readAsText(singleManifestEntry);
-    const parsed = JSON.parse(rawJson);
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch(e) {
+      parsed = {};
+    }
     const projData = parsed.project || parsed;
 
     const newId = (options.overwrite && projData.id) ? projData.id : crypto.randomUUID();
-    const existingProjects = readProjects();
 
     let targetDomains = Array.isArray(projData.domains) ? [...projData.domains] : [];
     if (!keepDomains) {
@@ -1286,7 +1348,7 @@ async function restoreFromZipBuffer(buffer, options = {}) {
     for (const entry of zipEntries) {
       if (entry.isDirectory) continue;
       const name = entry.entryName;
-      if (name === "project_config.json" || name === "lootops-manifest.json" || name === "manifest.json" || name === "README_BACKUP.txt" || name === ".env.backup") continue;
+      if (name.endsWith("project_config.json") || name.endsWith("lootops-manifest.json") || name.endsWith("manifest.json") || name === "README_BACKUP.txt" || name === ".env.backup") continue;
 
       let targetRelPath = name;
       if (targetRelPath.startsWith("src/")) targetRelPath = targetRelPath.slice(4);
@@ -1318,11 +1380,12 @@ async function restoreFromZipBuffer(buffer, options = {}) {
     if (autoDeploy) {
       deployProject(newId).catch(err => console.error("Auto deploy failed for restored project:", err));
     }
-  } else if (fleetManifestEntry) {
+  } 
+  // Mode 3: Fleet Backup Manifest
+  else if (fleetManifestEntry) {
     const rawJson = zip.readAsText(fleetManifestEntry);
     const parsed = JSON.parse(rawJson);
     const projectsList = parsed.projects || [];
-    const existingProjects = readProjects();
 
     for (const projData of projectsList) {
       const newId = projData.id || crypto.randomUUID();
@@ -1378,8 +1441,130 @@ async function restoreFromZipBuffer(buffer, options = {}) {
     if (parsed.globalSettings) {
       writeGlobalSettings(parsed.globalSettings);
     }
-  } else {
-    throw new Error("Invalid backup archive: no project_config.json or projects_manifest.json found");
+  } 
+  // Mode 4: Generic Source Code / HTML / App ZIP Archive without Manifest
+  else {
+    const newId = crypto.randomUUID();
+    const projectDir = path.join(APPS_DIR, newId);
+    fs.mkdirSync(projectDir, { recursive: true });
+
+    // Detect common top-level directory wrapper
+    const nonDirEntries = zipEntries.filter(e => !e.isDirectory);
+    let commonPrefix = "";
+    if (nonDirEntries.length > 0) {
+      const firstParts = nonDirEntries[0].entryName.split("/");
+      if (firstParts.length > 1) {
+        const potentialPrefix = firstParts[0] + "/";
+        const allSharePrefix = nonDirEntries.every(e => e.entryName.startsWith(potentialPrefix));
+        if (allSharePrefix) commonPrefix = potentialPrefix;
+      }
+    }
+
+    // Extract all entries
+    for (const entry of zipEntries) {
+      if (entry.isDirectory) continue;
+      let name = entry.entryName;
+      if (commonPrefix && name.startsWith(commonPrefix)) {
+        name = name.slice(commonPrefix.length);
+      }
+      if (name.includes("__MACOSX") || name.endsWith(".DS_Store")) continue;
+
+      const targetPath = path.join(projectDir, name);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, entry.getData());
+    }
+
+    // Auto-detect framework & settings from extracted files
+    let detectedFramework = "static";
+    let detectedRuntime = "node";
+    let detectedInstallCmd = "";
+    let detectedBuildCmd = "";
+    let detectedStartCmd = "";
+    let detectedName = options.name || "Imported Zip App";
+    let rawContent = "";
+
+    const pkgPath = path.join(projectDir, "package.json");
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+        if (pkg.name && !options.name) detectedName = pkg.name;
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+
+        detectedRuntime = "node";
+        detectedInstallCmd = "npm install";
+
+        if (allDeps["next"]) {
+          detectedFramework = "nextjs";
+          detectedBuildCmd = pkg.scripts?.build ? "npm run build" : "npx next build";
+          detectedStartCmd = pkg.scripts?.start ? "npm start" : "npx next start";
+        } else if (allDeps["vite"]) {
+          detectedFramework = "vite";
+          detectedBuildCmd = pkg.scripts?.build ? "npm run build" : "npx vite build";
+          detectedStartCmd = pkg.scripts?.preview ? "npm run preview" : (pkg.scripts?.start || "npx serve dist -s");
+        } else if (allDeps["express"] || allDeps["fastify"] || allDeps["koa"] || allDeps["@nestjs/core"]) {
+          detectedFramework = "node";
+          detectedBuildCmd = pkg.scripts?.build ? "npm run build" : "";
+          detectedStartCmd = pkg.scripts?.start ? "npm start" : (pkg.main ? `node ${pkg.main}` : "node server.js");
+        } else {
+          detectedFramework = "node";
+          detectedBuildCmd = pkg.scripts?.build ? "npm run build" : "";
+          detectedStartCmd = pkg.scripts?.start ? "npm start" : "";
+        }
+      } catch (e) {}
+    } else if (fs.existsSync(path.join(projectDir, "requirements.txt")) || fs.existsSync(path.join(projectDir, "app.py")) || fs.existsSync(path.join(projectDir, "main.py"))) {
+      detectedRuntime = "python";
+      detectedFramework = "python";
+      detectedInstallCmd = "pip install -r requirements.txt";
+      detectedStartCmd = fs.existsSync(path.join(projectDir, "app.py")) ? "python app.py" : "python main.py";
+    } else if (fs.existsSync(path.join(projectDir, "Dockerfile"))) {
+      detectedFramework = "docker";
+    } else if (fs.existsSync(path.join(projectDir, "docker-compose.yml"))) {
+      detectedFramework = "docker-compose";
+    } else if (fs.existsSync(path.join(projectDir, "index.html"))) {
+      detectedFramework = "static";
+      try {
+        rawContent = fs.readFileSync(path.join(projectDir, "index.html"), "utf8");
+        const titleMatch = rawContent.match(/<title>([^<]+)<\/title>/i);
+        if (titleMatch && titleMatch[1] && !options.name) {
+          detectedName = titleMatch[1].trim();
+        }
+      } catch (e) {}
+    }
+
+    const newProject = {
+      id: newId,
+      name: detectedName,
+      description: "Imported from ZIP archive",
+      repository: "raw",
+      branch: "main",
+      runtime: detectedRuntime,
+      framework: detectedFramework,
+      domains: [],
+      status: "idle",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      lastDeployment: null,
+      env: {},
+      port: null,
+      rootDir: "",
+      installCmd: detectedInstallCmd,
+      buildCmd: detectedBuildCmd,
+      startCmd: detectedStartCmd,
+      rawContent,
+      database: "none",
+      folder: null,
+      headers: [],
+      redirects: [],
+      autoDeploy: true
+    };
+
+    existingProjects.push(newProject);
+    writeProjects(existingProjects);
+    restoredProjects.push(newProject);
+
+    if (autoDeploy) {
+      deployProject(newId).catch(err => console.error("Auto deploy failed for generic imported zip app:", err));
+    }
   }
 
   return {
