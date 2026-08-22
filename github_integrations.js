@@ -215,18 +215,33 @@ async function createRepoWithFiles({ repoName, description = "", isPrivate = fal
     }, { headers });
     repo = createRes.data;
   } catch (err) {
-    const ghError = err.response?.data?.message || err.message;
-    if (ghError.includes("name already exists") || ghError.includes("already exists")) {
+    const errorData = err.response?.data;
+    const ghMsg = errorData?.message || err.message || "";
+    const fieldErrors = Array.isArray(errorData?.errors) 
+      ? errorData.errors.map(e => e.message || e.field || JSON.stringify(e)).join(", ") 
+      : "";
+    const isDuplicate = ghMsg.includes("already exists") || 
+      fieldErrors.includes("already exists") || 
+      (errorData?.errors && errorData.errors.some(e => (e.message || "").toLowerCase().includes("already exists")));
+
+    if (isDuplicate) {
       cleanName = `${cleanName}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const retryRes = await axios.post("https://api.github.com/user/repos", {
-        name: cleanName,
-        description: description || "Deployed via LootOps Storage Cloud",
-        private: Boolean(isPrivate),
-        auto_init: true
-      }, { headers });
-      repo = retryRes.data;
+      try {
+        const retryRes = await axios.post("https://api.github.com/user/repos", {
+          name: cleanName,
+          description: description || "Deployed via LootOps Storage Cloud",
+          private: Boolean(isPrivate),
+          auto_init: true
+        }, { headers });
+        repo = retryRes.data;
+      } catch (retryErr) {
+        const retryData = retryErr.response?.data;
+        const retryMsg = retryData?.message || retryErr.message;
+        throw new Error(`Failed to create GitHub repository with name "${cleanName}": ${retryMsg}`);
+      }
     } else {
-      throw new Error(`Failed to create GitHub repository: ${ghError}`);
+      const detailed = fieldErrors ? `${ghMsg} (${fieldErrors})` : ghMsg;
+      throw new Error(`Failed to create GitHub repository: ${detailed}`);
     }
   }
 
@@ -234,42 +249,46 @@ async function createRepoWithFiles({ repoName, description = "", isPrivate = fal
 
   // 4. Prepare file list
   const filesToCommit = [...files];
-  if (htmlContent && !filesToCommit.some(f => f.path === "index.html")) {
+  if (htmlContent && !filesToCommit.some(f => (f.path === "index.html" || f.path === "./index.html"))) {
     filesToCommit.push({ path: "index.html", content: htmlContent });
   }
 
   if (filesToCommit.length === 0) {
-    filesToCommit.push({ path: "index.html", content: "<!DOCTYPE html>\n<html>\n<head><title>Deployed with LootOps</title></head>\n<body>\n  <h1>Welcome</h1>\n</body>\n</html>" });
+    filesToCommit.push({ path: "index.html", content: "<!DOCTYPE html>\n<html>\n<head><title>Deployed with LootOps</title></head>\n<body>\n  <h1>Welcome to " + (cleanName || "My Project") + "</h1>\n</body>\n</html>" });
   }
 
   // Allow GitHub repository initialization to resolve
-  await new Promise(r => setTimeout(r, 1500));
+  await new Promise(r => setTimeout(r, 2000));
 
   // 5. Commit each file to the new repo
   for (const f of filesToCommit) {
     try {
+      const rawPath = String(f.path || "").replace(/^[./\\]+/, "").replace(/\\/g, "/");
+      if (!rawPath) continue;
+      
+      const encodedPath = rawPath.split("/").map(encodeURIComponent).join("/");
       const contentBase64 = Buffer.isBuffer(f.content)
         ? f.content.toString("base64")
         : Buffer.from(typeof f.content === "string" ? f.content : String(f.content || ""), "utf8").toString("base64");
 
-      // Check if file already exists (e.g. README.md or default file) to obtain its SHA
+      // Check if file already exists (e.g. README.md) to obtain its SHA
       let sha = undefined;
       try {
-        const checkRes = await axios.get(`https://api.github.com/repos/${repo.full_name}/contents/${encodeURIComponent(f.path)}?ref=${branch}`, { headers });
+        const checkRes = await axios.get(`https://api.github.com/repos/${repo.full_name}/contents/${encodedPath}?ref=${branch}`, { headers });
         if (checkRes.data && checkRes.data.sha) {
           sha = checkRes.data.sha;
         }
       } catch (e) {}
 
       const commitPayload = {
-        message: `Add ${f.path} via LootOps`,
+        message: `Add ${rawPath} via LootOps`,
         content: contentBase64,
         branch
       };
       if (sha) commitPayload.sha = sha;
 
-      await axios.put(`https://api.github.com/repos/${repo.full_name}/contents/${encodeURIComponent(f.path)}`, commitPayload, { headers });
-      await new Promise(r => setTimeout(r, 150)); // small debounce between file uploads
+      await axios.put(`https://api.github.com/repos/${repo.full_name}/contents/${encodedPath}`, commitPayload, { headers });
+      await new Promise(r => setTimeout(r, 200)); // debounce between file uploads
     } catch (commitErr) {
       console.error(`Failed to commit file ${f.path}:`, commitErr.response?.data || commitErr.message);
     }
