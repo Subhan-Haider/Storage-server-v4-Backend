@@ -9970,6 +9970,12 @@ app.get("/setup", (req, res) => {
   res.sendFile(path.join(__dirname, "setup.html"));
 });
 
+// External JS for setup.html (CSP-compliant — no inline handlers)
+app.get("/setup-init.js", (req, res) => {
+  res.setHeader("Content-Type", "application/javascript");
+  res.sendFile(path.join(__dirname, "setup-init.js"));
+});
+
 
 // =====================
 // START SERVER

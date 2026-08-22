@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Server & Cloudflare Tunnel Setup • LootOps</title>
+    <title>Server &amp; Cloudflare Tunnel Setup • LootOps</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -27,7 +27,7 @@
         body {
             font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
             background: var(--bg-page);
-            background-image: 
+            background-image:
                 radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.15) 0px, transparent 50%),
                 radial-gradient(at 100% 100%, rgba(6, 182, 212, 0.12) 0px, transparent 50%);
             margin: 0;
@@ -241,7 +241,7 @@
     <div class="setup-container">
         <div class="header">
             <div class="badge">🚀 First-Time Server Setup</div>
-            <h1>Storage Cloud & Cloudflare Setup</h1>
+            <h1>Storage Cloud &amp; Cloudflare Setup</h1>
             <p class="subtitle">Configure your backend hostname, domain routing, and Cloudflare Tunnel.</p>
         </div>
 
@@ -255,7 +255,7 @@
                     <input type="password" id="apiKeyInput" placeholder="Enter API_KEY (from .env or config)">
                     <div class="hint">Initial setup allows configuration to bootstrap your cloud server.</div>
                 </div>
-                <button class="btn-primary" id="authBtn" onclick="authenticate()">
+                <button class="btn-primary" id="authBtn">
                     Unlock Server Setup
                 </button>
             </div>
@@ -263,9 +263,9 @@
             <!-- STEP 2: SETUP DASHBOARD -->
             <div id="setupDashboard" style="display: none;">
                 <div class="tabs">
-                    <button class="tab-btn active" id="tabDomainBtn" onclick="switchTab('domain')">🌐 Hostname & Domains</button>
-                    <button class="tab-btn" id="tabTunnelBtn" onclick="switchTab('tunnel')">⚡ Cloudflare Tunnel</button>
-                    <button class="tab-btn" id="tabOriginsBtn" onclick="switchTab('origins')">🔒 Allowed Origins</button>
+                    <button class="tab-btn active" id="tabDomainBtn" data-tab="domain">🌐 Hostname &amp; Domains</button>
+                    <button class="tab-btn" id="tabTunnelBtn" data-tab="tunnel">⚡ Cloudflare Tunnel</button>
+                    <button class="tab-btn" id="tabOriginsBtn" data-tab="origins">🔒 Allowed Origins</button>
                 </div>
 
                 <!-- TAB 1: DOMAINS & HOSTNAMES -->
@@ -285,7 +285,7 @@
                         </div>
                     </div>
 
-                    <form onsubmit="saveDomainSettings(event)">
+                    <form id="formDomain">
                         <div class="form-group">
                             <label>Primary Backend Hostname</label>
                             <input type="text" id="inputBackendHostname" class="mono" placeholder="storage.lootops.me" required>
@@ -294,7 +294,7 @@
 
                         <div class="grid-2">
                             <div class="form-group">
-                                <label>Apps & Subdomains Base Domain</label>
+                                <label>Apps &amp; Subdomains Base Domain</label>
                                 <input type="text" id="inputBaseDomain" class="mono" placeholder="lootops.me" required>
                                 <div class="hint">Default domain for hosted apps (e.g. app.lootops.me).</div>
                             </div>
@@ -306,7 +306,7 @@
                         </div>
 
                         <button type="submit" class="btn-primary" id="saveDomainBtn">
-                            💾 Save Hostname & Domain Configuration
+                            💾 Save Hostname &amp; Domain Configuration
                         </button>
                     </form>
                 </div>
@@ -328,7 +328,7 @@
                         </div>
                     </div>
 
-                    <form onsubmit="saveTunnelSettings(event)">
+                    <form id="formTunnel">
                         <div class="form-group">
                             <label>Tunnel Name</label>
                             <input type="text" id="inputTunnelName" class="mono" placeholder="deploye" value="deploye">
@@ -338,7 +338,7 @@
                         <div class="form-group">
                             <label>Cloudflare Tunnel Token (Optional)</label>
                             <input type="password" id="inputTunnelToken" class="mono" placeholder="eyJhIjoi...">
-                            <div class="hint">From Cloudflare Zero Trust Dashboard $\rightarrow$ Tunnels $\rightarrow$ Install Connector Token.</div>
+                            <div class="hint">From Cloudflare Zero Trust Dashboard → Tunnels → Install Connector Token.</div>
                         </div>
 
                         <div class="form-group">
@@ -349,11 +349,11 @@
                         </div>
 
                         <div style="display: flex; gap: 10px;">
-                            <button type="button" class="btn-secondary" style="flex: 1;" onclick="testTunnel()">
+                            <button type="button" class="btn-secondary" style="flex: 1;" id="btnTestTunnel">
                                 🔍 Test Tunnel Connection
                             </button>
                             <button type="submit" class="btn-primary" style="flex: 2;" id="saveTunnelBtn">
-                                ⚡ Auto-Configure & Restart Tunnel
+                                ⚡ Auto-Configure &amp; Restart Tunnel
                             </button>
                         </div>
                     </form>
@@ -362,10 +362,10 @@
                 <!-- TAB 3: ALLOWED ORIGINS -->
                 <div id="tabOrigins" style="display: none;">
                     <p class="hint" style="margin-bottom: 16px;">Configure authorized web origins permitted to make cross-origin API requests.</p>
-                    
+
                     <div style="display: flex; gap: 10px; margin-bottom: 20px;">
                         <input type="text" id="inputNewOrigin" class="mono" placeholder="https://storage.lootops.me" style="flex: 1;">
-                        <button class="btn-primary" style="width: auto; white-space: nowrap;" onclick="addOrigin()">+ Add Origin</button>
+                        <button class="btn-primary" style="width: auto; white-space: nowrap;" id="btnAddOrigin">+ Add Origin</button>
                     </div>
 
                     <div class="origins-list">
@@ -377,233 +377,6 @@
         </div>
     </div>
 
-    <script>
-        let apiKey = localStorage.getItem('lootops_setup_api_key') || '';
-        let serverConfig = null;
-
-        if (apiKey) {
-            fetchStatus();
-        } else {
-            // Check if setup completed
-            fetch('/api/system/setup-status')
-                .then(r => r.json())
-                .then(data => {
-                    if (!data.setupCompleted) {
-                        // First time, allow direct entry
-                        document.getElementById('apiKeyInput').placeholder = "Enter initial setup API key (or leave empty for first run)";
-                    }
-                }).catch(() => {});
-        }
-
-        function showAlert(msg, isError = false) {
-            const box = document.getElementById('alertBox');
-            box.textContent = msg;
-            box.className = `alert ${isError ? 'error' : 'success'}`;
-            box.style.display = 'block';
-            setTimeout(() => { box.style.display = 'none'; }, 4000);
-        }
-
-        function switchTab(tab) {
-            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-            document.getElementById('tabDomain').style.display = 'none';
-            document.getElementById('tabTunnel').style.display = 'none';
-            document.getElementById('tabOrigins').style.display = 'none';
-
-            if (tab === 'domain') {
-                document.getElementById('tabDomainBtn').classList.add('active');
-                document.getElementById('tabDomain').style.display = 'block';
-            } else if (tab === 'tunnel') {
-                document.getElementById('tabTunnelBtn').classList.add('active');
-                document.getElementById('tabTunnel').style.display = 'block';
-            } else if (tab === 'origins') {
-                document.getElementById('tabOriginsBtn').classList.add('active');
-                document.getElementById('tabOrigins').style.display = 'block';
-            }
-        }
-
-        async function authenticate() {
-            const input = document.getElementById('apiKeyInput');
-            apiKey = input.value.trim();
-            document.getElementById('authBtn').innerText = "Connecting...";
-            await fetchStatus();
-            document.getElementById('authBtn').innerText = "Unlock Server Setup";
-        }
-
-        async function fetchStatus() {
-            try {
-                const res = await fetch('/api/system/setup-status', {
-                    headers: { 'x-api-key': apiKey }
-                });
-                const data = await res.json();
-                if (data.success) {
-                    serverConfig = data;
-                    localStorage.setItem('lootops_setup_api_key', apiKey);
-                    document.getElementById('authSection').style.display = 'none';
-                    document.getElementById('setupDashboard').style.display = 'block';
-
-                    // Populate fields
-                    document.getElementById('dispBackendHost').textContent = data.backendHostname || '-';
-                    document.getElementById('dispBaseDomain').textContent = data.baseDomain || '-';
-                    document.getElementById('dispCname').textContent = data.tunnel?.cname || '-';
-                    document.getElementById('dispTunnelCname').textContent = data.tunnel?.cname || '-';
-                    document.getElementById('dispRoutesCount').textContent = data.tunnel?.routesCount || '0';
-
-                    document.getElementById('inputBackendHostname').value = data.backendHostname || '';
-                    document.getElementById('inputBaseDomain').value = data.baseDomain || '';
-                    if (data.allowedEmails && data.allowedEmails[0]) {
-                        document.getElementById('inputAdminEmail').value = data.allowedEmails[0];
-                    }
-
-                    renderOrigins(data.allowedOrigins || []);
-                } else {
-                    showAlert('Authentication failed: ' + (data.error || 'Invalid credentials'), true);
-                }
-            } catch (err) {
-                showAlert('Failed to connect to backend: ' + err.message, true);
-            }
-        }
-
-        async function saveDomainSettings(e) {
-            e.preventDefault();
-            const btn = document.getElementById('saveDomainBtn');
-            btn.disabled = true;
-            btn.innerText = "Saving...";
-
-            const payload = {
-                backendHostname: document.getElementById('inputBackendHostname').value.trim(),
-                baseDomain: document.getElementById('inputBaseDomain').value.trim(),
-                adminEmail: document.getElementById('inputAdminEmail').value.trim(),
-                autoConfigureTunnel: true
-            };
-
-            try {
-                const res = await fetch('/api/system/setup', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-                    body: JSON.stringify(payload)
-                });
-                const data = await res.json();
-                if (data.success) {
-                    showAlert('✨ Domain configuration and hostname saved successfully!');
-                    await fetchStatus();
-                } else {
-                    showAlert(data.error || 'Failed to save domain settings', true);
-                }
-            } catch (err) {
-                showAlert('Error: ' + err.message, true);
-            } finally {
-                btn.disabled = false;
-                btn.innerText = "💾 Save Hostname & Domain Configuration";
-            }
-        }
-
-        async function saveTunnelSettings(e) {
-            e.preventDefault();
-            const btn = document.getElementById('saveTunnelBtn');
-            btn.disabled = true;
-            btn.innerText = "Configuring Tunnel...";
-
-            const payload = {
-                tunnelName: document.getElementById('inputTunnelName').value.trim(),
-                tunnelToken: document.getElementById('inputTunnelToken').value.trim(),
-                autoConfigureTunnel: document.getElementById('chkAutoCreateRoutes').checked,
-                backendHostname: document.getElementById('inputBackendHostname').value.trim()
-            };
-
-            try {
-                const res = await fetch('/api/system/setup', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-                    body: JSON.stringify(payload)
-                });
-                const data = await res.json();
-                if (data.success) {
-                    showAlert('⚡ Cloudflare Tunnel configured & restarted successfully!');
-                    await fetchStatus();
-                } else {
-                    showAlert(data.error || 'Failed to configure tunnel', true);
-                }
-            } catch (err) {
-                showAlert('Error: ' + err.message, true);
-            } finally {
-                btn.disabled = false;
-                btn.innerText = "⚡ Auto-Configure & Restart Tunnel";
-            }
-        }
-
-        async function testTunnel() {
-            try {
-                const res = await fetch('/api/system/tunnel/test', {
-                    headers: { 'x-api-key': apiKey }
-                });
-                const data = await res.json();
-                if (data.success) {
-                    alert(`✅ Tunnel Diagnostic Passed!\n• Installed: ${data.installed ? 'Yes' : 'No'}\n• Service: ${data.serviceRunning ? 'Running' : 'Offline / Mock'}\n• Config Valid: ${data.configValid ? 'Yes' : 'No'}\n• Target CNAME: ${data.cname}\n• Total Routes: ${data.routesCount}`);
-                } else {
-                    alert('❌ Diagnostic error: ' + (data.error || 'Unknown'));
-                }
-            } catch (e) {
-                alert('❌ Failed to test tunnel: ' + e.message);
-            }
-        }
-
-        function renderOrigins(origins) {
-            const container = document.getElementById('originsContainer');
-            container.innerHTML = '';
-            if (origins.length === 0) {
-                container.innerHTML = '<p class="hint">No specific URLs configured. All connections allowed.</p>';
-                return;
-            }
-            origins.forEach(origin => {
-                const item = document.createElement('div');
-                item.className = 'origin-item';
-                item.innerHTML = `<span>${origin}</span><button onclick="removeOrigin('${origin}')">Remove</button>`;
-                container.appendChild(item);
-            });
-        }
-
-        async function addOrigin() {
-            const input = document.getElementById('inputNewOrigin');
-            const origin = input.value.trim();
-            if (!origin) return;
-
-            try {
-                const res = await fetch('/admin/settings/origins', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-                    body: JSON.stringify({ origin })
-                });
-                const data = await res.json();
-                if (data.success) {
-                    input.value = '';
-                    renderOrigins(data.allowedOrigins);
-                    showAlert('Origin added successfully');
-                } else {
-                    showAlert(data.error || 'Failed to add origin', true);
-                }
-            } catch (e) {
-                showAlert(e.message, true);
-            }
-        }
-
-        async function removeOrigin(origin) {
-            try {
-                const res = await fetch('/admin/settings/origins', {
-                    method: 'DELETE',
-                    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-                    body: JSON.stringify({ origin })
-                });
-                const data = await res.json();
-                if (data.success) {
-                    renderOrigins(data.allowedOrigins);
-                    showAlert('Origin removed');
-                } else {
-                    showAlert(data.error || 'Failed to remove origin', true);
-                }
-            } catch (e) {
-                showAlert(e.message, true);
-            }
-        }
-    </script>
+    <script src="/setup-init.js"></script>
 </body>
 </html>
