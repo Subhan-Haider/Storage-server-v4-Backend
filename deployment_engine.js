@@ -913,12 +913,183 @@ function importProjectsBackup(backup, mode = "merge") {
     }
   }
 
-  writeProjects(existing);
-  if (backup.globalSettings) {
-    writeGlobalSettings(backup.globalSettings);
+function exportProjectBackup(projectId) {
+  const project = getProject(projectId);
+  if (!project) return null;
+  return {
+    version: "2.0",
+    app: "LootOps Deployments",
+    backupType: "single-project",
+    exportedAt: new Date().toISOString(),
+    project: {
+      ...project,
+      status: "idle",
+      port: null
+    }
+  };
+}
+
+async function restoreFromZipBuffer(buffer, options = {}) {
+  const AdmZip = require("adm-zip");
+  const zip = new AdmZip(buffer);
+  const zipEntries = zip.getEntries();
+  const keepDomains = options.keepDomains !== false && options.keepDomains !== "false";
+  const autoDeploy = options.autoDeploy !== false && options.autoDeploy !== "false";
+
+  // Check for fleet manifest or single project manifest
+  let fleetManifestEntry = zipEntries.find(e => e.entryName === "projects_manifest.json" || e.entryName === "lootops-fleet-manifest.json");
+  let singleManifestEntry = zipEntries.find(e => e.entryName === "project_config.json" || e.entryName === "lootops-manifest.json" || e.entryName === "manifest.json");
+
+  const restoredProjects = [];
+
+  if (singleManifestEntry) {
+    const rawJson = zip.readAsText(singleManifestEntry);
+    const parsed = JSON.parse(rawJson);
+    const projData = parsed.project || parsed;
+
+    const newId = (options.overwrite && projData.id) ? projData.id : crypto.randomUUID();
+    const existingProjects = readProjects();
+
+    let targetDomains = Array.isArray(projData.domains) ? [...projData.domains] : [];
+    if (!keepDomains) {
+      targetDomains = [];
+    }
+
+    const newProject = {
+      id: newId,
+      name: options.name || projData.name || "Restored App",
+      description: projData.description || "",
+      repository: projData.repository || "raw",
+      branch: projData.branch || "main",
+      runtime: projData.runtime || "node",
+      framework: projData.framework || "static",
+      domains: targetDomains,
+      status: "idle",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      lastDeployment: null,
+      env: projData.env || {},
+      port: null,
+      rootDir: projData.rootDir || "",
+      installCmd: projData.installCmd || "",
+      buildCmd: projData.buildCmd || "",
+      startCmd: projData.startCmd || "",
+      rawContent: projData.rawContent || "",
+      database: projData.database || "none",
+      folder: projData.folder || null,
+      headers: projData.headers || [],
+      redirects: projData.redirects || [],
+      autoDeploy: projData.autoDeploy !== false
+    };
+
+    const projectDir = path.join(APPS_DIR, newId);
+    fs.mkdirSync(projectDir, { recursive: true });
+
+    let extractedFileCount = 0;
+    for (const entry of zipEntries) {
+      if (entry.isDirectory) continue;
+      const name = entry.entryName;
+      if (name === "project_config.json" || name === "lootops-manifest.json" || name === "manifest.json" || name === "README_BACKUP.txt" || name === ".env.backup") continue;
+
+      let targetRelPath = name;
+      if (targetRelPath.startsWith("src/")) targetRelPath = targetRelPath.slice(4);
+      else if (targetRelPath.startsWith("source/")) targetRelPath = targetRelPath.slice(7);
+
+      const targetPath = path.join(projectDir, targetRelPath);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, entry.getData());
+      extractedFileCount++;
+    }
+
+    if (!newProject.rawContent && fs.existsSync(path.join(projectDir, "index.html"))) {
+      try {
+        newProject.rawContent = fs.readFileSync(path.join(projectDir, "index.html"), "utf8");
+      } catch (e) {}
+    } else if (newProject.rawContent && extractedFileCount === 0) {
+      fs.writeFileSync(path.join(projectDir, "index.html"), newProject.rawContent, "utf8");
+    }
+
+    const existingIndex = existingProjects.findIndex(p => p.id === newId);
+    if (existingIndex !== -1) {
+      existingProjects[existingIndex] = newProject;
+    } else {
+      existingProjects.push(newProject);
+    }
+    writeProjects(existingProjects);
+    restoredProjects.push(newProject);
+
+    if (autoDeploy) {
+      deployProject(newId).catch(err => console.error("Auto deploy failed for restored project:", err));
+    }
+  } else if (fleetManifestEntry) {
+    const rawJson = zip.readAsText(fleetManifestEntry);
+    const parsed = JSON.parse(rawJson);
+    const projectsList = parsed.projects || [];
+    const existingProjects = readProjects();
+
+    for (const projData of projectsList) {
+      const newId = projData.id || crypto.randomUUID();
+      let targetDomains = Array.isArray(projData.domains) ? [...projData.domains] : [];
+      if (!keepDomains) targetDomains = [];
+
+      const newProject = {
+        ...projData,
+        id: newId,
+        domains: targetDomains,
+        status: "idle",
+        port: null,
+        updatedAt: new Date().toISOString()
+      };
+
+      const projectDir = path.join(APPS_DIR, newId);
+      fs.mkdirSync(projectDir, { recursive: true });
+
+      const safeName = (projData.name || projData.id).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const projPrefix = `projects/${safeName}/`;
+
+      for (const entry of zipEntries) {
+        if (entry.isDirectory || !entry.entryName.startsWith(projPrefix)) continue;
+        let targetRelPath = entry.entryName.slice(projPrefix.length);
+        if (targetRelPath === "project_config.json" || targetRelPath === ".env.backup") continue;
+        if (targetRelPath.startsWith("src/")) targetRelPath = targetRelPath.slice(4);
+
+        const targetPath = path.join(projectDir, targetRelPath);
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, entry.getData());
+      }
+
+      if (!newProject.rawContent && fs.existsSync(path.join(projectDir, "index.html"))) {
+        try {
+          newProject.rawContent = fs.readFileSync(path.join(projectDir, "index.html"), "utf8");
+        } catch (e) {}
+      }
+
+      const existingIndex = existingProjects.findIndex(p => p.id === newId);
+      if (existingIndex !== -1) {
+        existingProjects[existingIndex] = newProject;
+      } else {
+        existingProjects.push(newProject);
+      }
+      restoredProjects.push(newProject);
+
+      if (autoDeploy) {
+        deployProject(newId).catch(err => console.error("Auto deploy failed for restored fleet project:", err));
+      }
+    }
+
+    writeProjects(existingProjects);
+    if (parsed.globalSettings) {
+      writeGlobalSettings(parsed.globalSettings);
+    }
+  } else {
+    throw new Error("Invalid backup archive: no project_config.json or projects_manifest.json found");
   }
 
-  return { added, updated, total: existing.length };
+  return {
+    success: true,
+    restoredCount: restoredProjects.length,
+    projects: restoredProjects
+  };
 }
 
 module.exports = {
@@ -939,7 +1110,9 @@ module.exports = {
   stopAllProjects,
   cleanBuildCache,
   exportAllProjectsBackup,
+  exportProjectBackup,
   importProjectsBackup,
+  restoreFromZipBuffer,
   LOGS_DIR,
   DEPLOYMENTS_DIR,
   APPS_DIR

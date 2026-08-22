@@ -8082,6 +8082,8 @@ app.post("/api/deployments/clean-cache", requireAuth, async (req, res) => {
   }
 });
 
+const uploadDeployMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
+
 app.get("/api/deployments/export-backup", requireAuth, (req, res) => {
   const backup = deploymentEngine.exportAllProjectsBackup();
   res.setHeader("Content-Disposition", `attachment; filename="deployments_backup_${new Date().toISOString().split('T')[0]}.json"`);
@@ -8089,6 +8091,91 @@ app.get("/api/deployments/export-backup", requireAuth, (req, res) => {
   res.json(backup);
 });
 
+// Single Project Full Backup (.zip)
+app.get(["/api/deployments/export-zip/:id", "/api/deployments/backup/:id"], requireAuth, (req, res) => {
+  try {
+    const project = deploymentEngine.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+
+    const safeName = (project.name || project.id).replace(/[^a-zA-Z0-9_-]/g, "_").toLowerCase();
+    const zipName = `${safeName}-full-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    res.setHeader("Content-Disposition", `attachment; filename="${zipName}"`);
+    res.setHeader("Content-Type", "application/zip");
+
+    const zipOptions = { zlib: { level: 9 } };
+    const archive = typeof archiver === "function" 
+      ? archiver("zip", zipOptions) 
+      : (archiver.ZipArchive ? new archiver.ZipArchive(zipOptions) : archiver.create("zip", zipOptions));
+
+    archive.on("error", (err) => {
+      console.error("Project backup ZIP error:", err);
+      if (!res.headersSent) res.status(500).json({ error: "Failed to create project backup: " + err.message });
+    });
+
+    archive.pipe(res);
+
+    // 1. Config manifest
+    const manifest = {
+      version: "2.0",
+      app: "LootOps Deployments",
+      backupType: "single-project",
+      exportedAt: new Date().toISOString(),
+      project: {
+        ...project,
+        status: "idle",
+        port: null
+      }
+    };
+    archive.append(JSON.stringify(manifest, null, 2), { name: "project_config.json" });
+    archive.append(JSON.stringify(manifest, null, 2), { name: "lootops-manifest.json" });
+
+    // 2. Env vars backup
+    if (project.env && Object.keys(project.env).length > 0) {
+      const envStr = Object.entries(project.env).map(([k, v]) => `${k}=${v}`).join("\n");
+      archive.append(envStr, { name: ".env.backup" });
+    }
+
+    // 3. Raw HTML
+    if (project.rawContent) {
+      archive.append(String(project.rawContent), { name: "index.html" });
+    }
+
+    // 4. Source code directory
+    const physicalDir = path.join(deploymentEngine.APPS_DIR, project.id);
+    if (fs.existsSync(physicalDir) && fs.statSync(physicalDir).isDirectory()) {
+      archive.directory(physicalDir, "source", (entry) => {
+        if (entry.name.includes("node_modules") || entry.name.includes(".git") || entry.name.includes(".next/cache") || entry.name.includes(".next\\cache")) {
+          return false;
+        }
+        return entry;
+      });
+    }
+
+    // 5. Readme
+    const readmeContent = `LootOps Deployment Full Backup
+================================
+Project: ${project.name}
+Framework: ${project.framework || "static"}
+Repository: ${project.repository}
+Branch: ${project.branch || "main"}
+Domains: ${(project.domains || []).join(", ") || "None"}
+Exported: ${new Date().toUTCString()}
+
+This archive contains full deployment configuration and source code.
+To restore: Upload this .zip in LootOps Deployments -> Restore / Deploy from Backup.
+`;
+    archive.append(readmeContent, { name: "README_BACKUP.txt" });
+
+    archive.finalize();
+  } catch (err) {
+    console.error("Single project backup fatal error:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Failed to export project backup: " + err.message });
+    }
+  }
+});
+
+// All Projects Full Archive (.zip)
 app.get("/api/deployments/export-zip", requireAuth, (req, res) => {
   try {
     const backup = deploymentEngine.exportAllProjectsBackup();
@@ -8110,6 +8197,7 @@ app.get("/api/deployments/export-zip", requireAuth, (req, res) => {
 
     // 1. Projects Manifest & Global Settings
     archive.append(JSON.stringify(backup, null, 2), { name: "projects_manifest.json" });
+    archive.append(JSON.stringify(backup, null, 2), { name: "lootops-fleet-manifest.json" });
     archive.append(JSON.stringify(backup.globalSettings || {}, null, 2), { name: "global_settings.json" });
 
     // 2. Archive each project's directory, source files, HTML, raw files, configs
@@ -8131,7 +8219,7 @@ app.get("/api/deployments/export-zip", requireAuth, (req, res) => {
       if (fs.existsSync(physicalDir) && fs.statSync(physicalDir).isDirectory()) {
         archive.directory(physicalDir, `${projFolder}/src`, (entry) => {
           // Exclude bulky node_modules and .git
-          if (entry.name.includes("node_modules") || entry.name.includes(".git") || entry.name.includes(".next/cache")) {
+          if (entry.name.includes("node_modules") || entry.name.includes(".git") || entry.name.includes(".next/cache") || entry.name.includes(".next\\cache")) {
             return false;
           }
           return entry;
@@ -8145,6 +8233,33 @@ app.get("/api/deployments/export-zip", requireAuth, (req, res) => {
     if (!res.headersSent) {
       res.status(500).json({ error: "Failed to create deployments ZIP archive: " + err.message });
     }
+  }
+});
+
+// Restore / Deploy from Backup (.zip or JSON)
+app.post("/api/deployments/restore", requireAuth, uploadDeployMemory.single("file"), async (req, res) => {
+  try {
+    const keepDomains = req.body.keepDomains !== "false" && req.body.keepDomains !== false;
+    const autoDeploy = req.body.autoDeploy !== "false" && req.body.autoDeploy !== false;
+    const overwrite = req.body.overwrite === "true" || req.body.overwrite === true;
+
+    if (req.file && req.file.buffer) {
+      const result = await deploymentEngine.restoreFromZipBuffer(req.file.buffer, {
+        keepDomains,
+        autoDeploy,
+        overwrite
+      });
+      return res.json({ success: true, message: `Successfully restored ${result.restoredCount} project(s)!`, ...result });
+    } else if (req.body && (req.body.projects || req.body.project)) {
+      const manifest = req.body.projects ? req.body : { projects: [req.body.project || req.body] };
+      const result = deploymentEngine.importProjectsBackup(manifest, overwrite ? "overwrite" : "merge");
+      return res.json({ success: true, message: `Successfully imported ${result.added + result.updated} project(s)!`, ...result });
+    } else {
+      return res.status(400).json({ error: "No backup .zip file or JSON manifest provided" });
+    }
+  } catch (err) {
+    console.error("Deployments restore error:", err);
+    res.status(500).json({ success: false, error: err.message || "Failed to restore backup" });
   }
 });
 
