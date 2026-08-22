@@ -1209,6 +1209,9 @@ function importProjectsBackup(backup, mode = "merge") {
       added++;
     }
   }
+  writeProjects(existing);
+  return { added, updated, total: existing.length };
+}
 
 function exportProjectBackup(projectId) {
   const project = getProject(projectId);
