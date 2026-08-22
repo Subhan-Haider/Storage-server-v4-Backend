@@ -8661,12 +8661,43 @@ app.post("/api/deployments/fix/:id", requireAuth, async (req, res) => {
     const fixResult = await fixWithAI(id, logs || "", liveDir, aiSettings);
     
     // Automatically trigger a redeploy after applying the fix
-    deploymentEngine.startDeployment(id);
+    deploymentEngine.deployProject(id).catch(err => {
+      console.error(`Redeploy after AI fix failed for ${id}:`, err.message);
+    });
 
     res.json({ success: true, fix: fixResult });
   } catch (error) {
     console.error("Auto-Fix failed:", error);
     res.status(500).json({ error: error.message || "Failed to run AI auto-fix." });
+  }
+});
+
+app.post("/api/deployments/fix-port/:id", requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const project = deploymentEngine.getProject(id);
+  if (!project) return res.status(404).json({ error: "Project not found" });
+
+  try {
+    const liveDir = path.join(deploymentEngine.APPS_DIR, id);
+    const targetPort = project.port || 3000;
+    
+    const fixedFiles = deploymentEngine.autoFixProjectPorts(liveDir, targetPort, id);
+    
+    // Automatically trigger a redeploy after applying port fix
+    deploymentEngine.deployProject(id).catch(err => {
+      console.error(`Redeploy after port fix failed for project ${id}:`, err.message);
+    });
+
+    res.json({
+      success: true,
+      fixedFiles,
+      message: fixedFiles.length > 0
+        ? `Successfully auto-fixed hardcoded ports in ${fixedFiles.length} file(s): ${fixedFiles.join(", ")}. Redeploying now!`
+        : `Scanned all project files (server.js, index.js, app.js, app.py, package.json). Universal port hijacker configured and redeploying on port ${targetPort}!`
+    });
+  } catch (error) {
+    console.error("Port Auto-Fix failed:", error);
+    res.status(500).json({ error: error.message || "Failed to auto-fix port." });
   }
 });
 

@@ -195,6 +195,177 @@ async function checkPortAvailability(port) {
   });
 }
 
+function autoFixProjectPorts(workingDir, allocatedPort, projectId) {
+  const fixedFiles = [];
+  if (!fs.existsSync(workingDir)) return fixedFiles;
+
+  const scanDirs = [workingDir];
+  const commonSubdirs = ["src", "server", "backend", "api", "app", "lib", "bin", "routes", "dist", "build"];
+  for (const sub of commonSubdirs) {
+    const full = path.join(workingDir, sub);
+    if (fs.existsSync(full) && fs.statSync(full).isDirectory()) {
+      scanDirs.push(full);
+    }
+  }
+
+  // File patterns to check
+  const jsExtensions = [".js", ".cjs", ".mjs", ".ts", ".jsx", ".tsx"];
+  const pyExtensions = [".py"];
+
+  for (const dir of scanDirs) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch (e) {
+      continue;
+    }
+
+    for (const file of entries) {
+      const fullPath = path.join(dir, file);
+      let stat;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch (e) {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+
+      const ext = path.extname(file).toLowerCase();
+      const relPath = path.relative(workingDir, fullPath).replace(/\\/g, '/');
+
+      // Skip node_modules and .git
+      if (relPath.includes("node_modules") || relPath.includes(".git") || relPath.includes(".next")) continue;
+
+      // 1. Check JavaScript / TypeScript server files (e.g. server.js, index.js, app.js, etc.)
+      if (jsExtensions.includes(ext)) {
+        try {
+          let content = fs.readFileSync(fullPath, "utf8");
+          let modified = false;
+
+          // Pattern A: app.listen(3000) or server.listen(8080) or .listen(5000, ...) with optional host
+          const listenRegex = /(\.listen\s*\(\s*)([0-9]{4,5})(\s*,\s*['"`](?:localhost|127\.0\.0\.1)['"`])?(\s*[\),])/g;
+          if (listenRegex.test(content)) {
+            content = content.replace(listenRegex, (match, prefix, pNum, hostPart, suffix) => {
+              const newHost = hostPart ? ", '0.0.0.0'" : "";
+              return `${prefix}process.env.PORT || ${pNum}${newHost}${suffix}`;
+            });
+            modified = true;
+          }
+
+          // Pattern B: const PORT = 3000; or const port = 8080; or let port = 5000;
+          const portAssignRegex = /(const|let|var)\s+([pP][oO][rR][tT]|PORT)\s*=\s*([0-9]{4,5})\s*;/g;
+          if (portAssignRegex.test(content)) {
+            content = content.replace(portAssignRegex, `$1 $2 = process.env.PORT || $3;`);
+            modified = true;
+          }
+
+          // Pattern C: { port: 3000 } in fastify or object configs
+          const objPortRegex = /([{\s,](?:port|PORT)\s*:\s*)([0-9]{4,5})([\s,}])/g;
+          if (objPortRegex.test(content)) {
+            content = content.replace(objPortRegex, `$1(process.env.PORT ? parseInt(process.env.PORT, 10) : $2)$3`);
+            modified = true;
+          }
+
+          // Pattern D: socket.io or WebSocket servers: socket.io(3000) or new WebSocket.Server({ port: 8080 })
+          const socketRegex = /(socket\.io\s*\(\s*)([0-9]{4,5})(\s*\))/g;
+          if (socketRegex.test(content)) {
+            content = content.replace(socketRegex, `$1process.env.PORT || $2$3`);
+            modified = true;
+          }
+
+          // Pattern E: host binding fixes ('127.0.0.1' or 'localhost' to '0.0.0.0' inside listen calls)
+          const hostOnlyRegex = /(\.listen\s*\([^)]*?['"`])(127\.0\.0\.1|localhost)(['"`])/g;
+          if (hostOnlyRegex.test(content)) {
+            content = content.replace(hostOnlyRegex, `$10.0.0.0$3`);
+            modified = true;
+          }
+
+          if (modified) {
+            fs.writeFileSync(fullPath, content, "utf8");
+            fixedFiles.push(relPath);
+            if (projectId) {
+              appendLog(projectId, `[Auto-Fix Port] Patched hardcoded port in ${relPath} to use process.env.PORT & 0.0.0.0`, "info");
+            }
+          }
+        } catch (e) {}
+      }
+
+      // 2. Check Python files (e.g. app.py, main.py, etc.)
+      if (pyExtensions.includes(ext)) {
+        try {
+          let content = fs.readFileSync(fullPath, "utf8");
+          let modified = false;
+
+          // Flask / generic: app.run(port=5000) or app.run(host='0.0.0.0', port=5000)
+          const pyRunRegex = /(app\.run\s*\([^)]*?port\s*=\s*)([0-9]{4,5})([^)]*?\))/g;
+          if (pyRunRegex.test(content)) {
+            if (!content.includes("import os")) {
+              content = "import os\n" + content;
+            }
+            content = content.replace(pyRunRegex, `$1int(os.environ.get("PORT", $2))$3`);
+            modified = true;
+          }
+
+          // Uvicorn: uvicorn.run(..., port=8000)
+          const uvicornRegex = /(uvicorn\.run\s*\([^)]*?port\s*=\s*)([0-9]{4,5})([^)]*?\))/g;
+          if (uvicornRegex.test(content)) {
+            if (!content.includes("import os")) {
+              content = "import os\n" + content;
+            }
+            content = content.replace(uvicornRegex, `$1int(os.environ.get("PORT", $2))$3`);
+            modified = true;
+          }
+
+          // Python host binding fix to 0.0.0.0
+          const pyHostRegex = /(host\s*=\s*['"`])(127\.0\.0\.1|localhost)(['"`])/g;
+          if (pyHostRegex.test(content)) {
+            content = content.replace(pyHostRegex, `$10.0.0.0$3`);
+            modified = true;
+          }
+
+          if (modified) {
+            fs.writeFileSync(fullPath, content, "utf8");
+            fixedFiles.push(relPath);
+            if (projectId) {
+              appendLog(projectId, `[Auto-Fix Port] Patched hardcoded port in Python file ${relPath} to use os.environ.get("PORT")`, "info");
+            }
+          }
+        } catch (e) {}
+      }
+
+      // 3. Check package.json scripts
+      if (file === "package.json") {
+        try {
+          const pkgStr = fs.readFileSync(fullPath, "utf8");
+          const pkg = JSON.parse(pkgStr);
+          let modified = false;
+          if (pkg.scripts) {
+            for (const scriptKey of Object.keys(pkg.scripts)) {
+              let scriptVal = pkg.scripts[scriptKey];
+              if (typeof scriptVal === "string") {
+                if (scriptVal.match(/(?:-p|--port)\s+[0-9]{4,5}/)) {
+                  scriptVal = scriptVal.replace(/(-p|--port)\s+([0-9]{4,5})/g, `$1 ${allocatedPort || '$PORT'}`);
+                  pkg.scripts[scriptKey] = scriptVal;
+                  modified = true;
+                }
+              }
+            }
+          }
+          if (modified) {
+            fs.writeFileSync(fullPath, JSON.stringify(pkg, null, 2), "utf8");
+            fixedFiles.push("package.json");
+            if (projectId) {
+              appendLog(projectId, `[Auto-Fix Port] Updated package.json script ports to dynamic port ${allocatedPort}`, "info");
+            }
+          }
+        } catch (e) {}
+      }
+    }
+  }
+
+  return fixedFiles;
+}
+
 async function executeCommand(command, cwd, projectId, extraEnv = {}) {
   return new Promise((resolve, reject) => {
     appendLog(projectId, `Executing: ${command}`, "cmd");
@@ -429,6 +600,16 @@ async function deployProject(projectId) {
       appendLog(projectId, `Allocated port: ${port}`, "info");
     }
 
+    // Auto-fix any hardcoded ports in project files (server.js, index.js, app.js, app.py, package.json, etc.)
+    try {
+      const fixed = autoFixProjectPorts(workingDir, port, projectId);
+      if (fixed.length > 0) {
+        appendLog(projectId, `Auto-fixed hardcoded ports in ${fixed.length} file(s): ${fixed.join(", ")}`, "info");
+      }
+    } catch (fixErr) {
+      appendLog(projectId, `Port auto-fix warning: ${fixErr.message}`, "warn");
+    }
+
     // 4. Install & Build inside TEMP DIR
     if (["nextjs", "react", "vue", "vite", "express", "node", "astro"].includes(framework)) {
       appendLog(projectId, `Installing dependencies...`, "info");
@@ -610,8 +791,68 @@ async function deployProject(projectId) {
       };
     }
 
-    // Create .env file for the app
-    const envVars = { NODE_ENV: "production", ...project.env, PORT: port };
+    // Auto-fix hardcoded ports in live working directory
+    try {
+      const fixedLive = autoFixProjectPorts(liveWorkingDir, port, projectId);
+      if (fixedLive.length > 0) {
+        appendLog(projectId, `Live auto-fixed hardcoded ports in: ${fixedLive.join(", ")}`, "info");
+      }
+    } catch (fixErr) {
+      appendLog(projectId, `Live port auto-fix warning: ${fixErr.message}`, "warn");
+    }
+
+    // Always create universal Node.js port hijacker in live working dir
+    const universalHijacker = `const net = require('net');
+const http = require('http');
+const https = require('https');
+const dynamicPort = process.env.PORT ? parseInt(process.env.PORT, 10) : null;
+
+if (dynamicPort) {
+  const patchListen = (proto, label) => {
+    if (!proto || !proto.listen) return;
+    const orig = proto.listen;
+    proto.listen = function(...args) {
+      if (typeof args[0] === 'number' || (typeof args[0] === 'string' && !isNaN(args[0]))) {
+        const reqPort = parseInt(args[0], 10);
+        if (reqPort !== dynamicPort) {
+          console.warn('[PORT AUTO-FIX] Intercepted hardcoded port ' + reqPort + ' -> Auto-remapped to allocated port ' + dynamicPort);
+          args[0] = dynamicPort;
+        }
+      } else if (args[0] && typeof args[0] === 'object' && args[0].port) {
+        const reqPort = parseInt(args[0].port, 10);
+        if (reqPort !== dynamicPort) {
+          console.warn('[PORT AUTO-FIX] Intercepted hardcoded object port ' + reqPort + ' -> Auto-remapped to allocated port ' + dynamicPort);
+          args[0].port = dynamicPort;
+        }
+      }
+      return orig.apply(this, args);
+    };
+  };
+
+  patchListen(net.Server?.prototype, 'net.Server');
+  patchListen(http.Server?.prototype, 'http.Server');
+  patchListen(https.Server?.prototype, 'https.Server');
+}
+`;
+    fs.writeFileSync(path.join(liveWorkingDir, "port-hijacker.cjs"), universalHijacker);
+
+    // Create .env file for the app with all common port variables
+    const envVars = { 
+      NODE_ENV: "production", 
+      ...project.env, 
+      PORT: port,
+      UVICORN_PORT: port,
+      FLASK_RUN_PORT: port,
+      FASTAPI_PORT: port,
+      SERVER_PORT: port,
+      HTTP_PORT: port
+    };
+
+    // Inject port hijacker into Node.js runtime
+    if (["nextjs", "react", "vue", "vite", "express", "node", "astro"].includes(framework)) {
+      envVars.NODE_OPTIONS = (envVars.NODE_OPTIONS ? envVars.NODE_OPTIONS + " " : "") + "-r ./port-hijacker.cjs";
+    }
+
     if (framework === "python") {
       const isWin = os.platform() === 'win32';
       const liveVenvBinDir = isWin 
@@ -633,33 +874,8 @@ async function deployProject(projectId) {
     if (!startCmd) {
       if (framework === "react" || framework === "vue" || framework === "vite") {
         const outDir = fs.existsSync(path.join(liveWorkingDir, "build")) ? "build" : "dist";
-        
-        // Bulletproof port hijacker using Node.js preload script
-        const hijackerCode = `const net = require('net');
-const originalListen = net.Server.prototype.listen;
-net.Server.prototype.listen = function(...args) {
-  const dynamicPort = process.env.PORT;
-  if (typeof args[0] === 'number' || (typeof args[0] === 'string' && !isNaN(args[0]))) {
-    if (args[0] != dynamicPort) {
-      console.warn('[CLOUD-BACKEND WARNING] Your server tried to bind to hardcoded port ' + args[0] + '. We automatically changed it to ' + dynamicPort + ' to prevent a 502 Bad Gateway crash! Please update your code to use process.env.PORT.');
-      args[0] = dynamicPort;
-    }
-  } else if (args[0] && typeof args[0] === 'object' && args[0].port) {
-    if (args[0].port != dynamicPort) {
-      console.warn('[CLOUD-BACKEND WARNING] Your server tried to bind to hardcoded port ' + args[0].port + ' via an object. We automatically changed it to ' + dynamicPort + ' to prevent a crash! Please update your code to use process.env.PORT.');
-      args[0].port = dynamicPort;
-    }
-  }
-  return originalListen.apply(this, args);
-};`;
-        fs.writeFileSync(path.join(liveWorkingDir, "port-hijacker.cjs"), hijackerCode);
-
         const cjsPath = path.join(liveWorkingDir, outDir, "server.cjs");
         const jsPath = path.join(liveWorkingDir, outDir, "server.js");
-
-        if (fs.existsSync(cjsPath) || fs.existsSync(jsPath)) {
-          appendLog(projectId, `Detected custom server script. Ensure it listens on process.env.PORT instead of a hardcoded port like 3000 to prevent 502 Bad Gateway errors.`, "warn");
-        }
 
         if (fs.existsSync(cjsPath)) {
           startCmd = `node -r ./port-hijacker.cjs ${outDir}/server.cjs`;
@@ -726,7 +942,7 @@ process.on('SIGTERM', () => proc.kill('SIGTERM'));
     await executeCommand(`pm2 start ecosystem.config.cjs`, liveWorkingDir, projectId);
     await executeCommand(`pm2 save`, liveWorkingDir, projectId);
 
-    // 5.5. Health Check Loop
+    // 5.5. Health Check Loop with Multi-Port Fallback Auto-Discovery
     if (framework !== "docker" && framework !== "docker-compose" && framework !== "static") {
       appendLog(projectId, `Waiting for application to become healthy on port ${port}...`, "info");
       let isHealthy = false;
@@ -746,13 +962,94 @@ process.on('SIGTERM', () => proc.kill('SIGTERM'));
           req.end();
         });
         if (isHealthy) break;
+
+        // If after 8 seconds not healthy on primary port, scan common fallback ports
+        if (Date.now() - startTime > 8000) {
+          const candidatePorts = [3000, 8080, 5000, 8000, 4000, 5173, 4173, 8001, 3001, 8888];
+          for (const cPort of candidatePorts) {
+            if (cPort === port) continue;
+            const responded = await new Promise((resProbe) => {
+              const probeReq = http.get(`http://localhost:${cPort}`, (r) => {
+                resProbe(true);
+              });
+              probeReq.on('error', () => resProbe(false));
+              probeReq.setTimeout(800, () => { probeReq.destroy(); resProbe(false); });
+            });
+            if (responded) {
+              appendLog(projectId, `[Auto-Fix Port] Detected app running on fallback port ${cPort}! Automatically adopting port ${cPort}...`, "warn");
+              port = cPort;
+              updateProject(projectId, { port: cPort });
+              isHealthy = true;
+              break;
+            }
+          }
+          if (isHealthy) break;
+        }
+
         await new Promise(r => setTimeout(r, 2000));
       }
       
       if (!isHealthy) {
-        throw new Error(`Health check failed: Application did not bind to port ${port} within ${maxWait/1000} seconds. Check the logs. It may have crashed or is listening on a hardcoded port.`);
+        appendLog(projectId, `[SMART AUTO-HEAL] Primary health check on port ${port} did not respond. Initiating automated port recovery...`, "warn");
+        try {
+          const healedPort = await findFreePort(12000, 25000);
+          appendLog(projectId, `[SMART AUTO-HEAL] Allocating fresh clean port ${healedPort}...`, "info");
+          
+          const healedFiles = autoFixProjectPorts(liveWorkingDir, healedPort, projectId);
+          appendLog(projectId, `[SMART AUTO-HEAL] Auto-patched hardcoded ports in ${healedFiles.length} file(s)`, "info");
+          
+          envVars.PORT = healedPort;
+          envVars.UVICORN_PORT = healedPort;
+          envVars.FLASK_RUN_PORT = healedPort;
+          envVars.FASTAPI_PORT = healedPort;
+          envVars.SERVER_PORT = healedPort;
+          envVars.HTTP_PORT = healedPort;
+          const healedEnvString = Object.entries(envVars).map(([k,v]) => `${k}=${v}`).join("\n");
+          fs.writeFileSync(path.join(liveWorkingDir, ".env"), healedEnvString);
+          
+          const healedEcosystemCode = `module.exports = {
+            apps: [{
+              name: "${projectId}",
+              script: "pm2-runner.cjs",
+              cwd: "${liveWorkingDir.replace(/\\/g, '/')}",
+              env: ${JSON.stringify(envVars)}
+            }]
+          };`;
+          fs.writeFileSync(path.join(liveWorkingDir, "ecosystem.config.cjs"), healedEcosystemCode);
+          
+          await executeCommand(`pm2 restart ecosystem.config.cjs`, liveWorkingDir, projectId);
+          
+          const healStartTime = Date.now();
+          while (Date.now() - healStartTime < 20000) {
+            await new Promise((resolve) => {
+              const req = http.get(`http://localhost:${healedPort}`, (res) => {
+                isHealthy = true;
+                resolve();
+              });
+              req.on('error', () => resolve());
+              req.end();
+            });
+            if (isHealthy) break;
+            await new Promise(r => setTimeout(r, 1500));
+          }
+          
+          if (isHealthy) {
+            port = healedPort;
+            updateProject(projectId, { 
+              port: healedPort, 
+              autoHealed: { port: healedPort, timestamp: new Date().toISOString(), files: healedFiles } 
+            });
+            appendLog(projectId, `⚡ [SMART AUTO-HEAL SUCCESS] Application recovered and responding on port ${healedPort}!`, "success");
+          }
+        } catch (healErr) {
+          appendLog(projectId, `[SMART AUTO-HEAL] Self-healing attempt encountered error: ${healErr.message}`, "warn");
+        }
       }
-      appendLog(projectId, `Application is healthy and responding!`, "success");
+
+      if (!isHealthy) {
+        throw new Error(`Health check failed: Application did not bind to port ${port} within ${maxWait/1000} seconds. Check the logs. It may have crashed or failed to start.`);
+      }
+      appendLog(projectId, `Application is healthy and responding on port ${port}!`, "success");
     }
 
     // 6. Cloudflare Tunnel
@@ -1113,6 +1410,7 @@ module.exports = {
   exportProjectBackup,
   importProjectsBackup,
   restoreFromZipBuffer,
+  autoFixProjectPorts,
   LOGS_DIR,
   DEPLOYMENTS_DIR,
   APPS_DIR
