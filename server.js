@@ -1137,10 +1137,8 @@ async function getAllFilesAsync(dirPath, db, arrayOfFiles = [], _thumbSet = null
       const file = entry.name;
       if (
         file === "db.json" || file === "notes.json" || file === "pm2-debug.txt" ||
-        file.endsWith(".enc") || file === "_vault" || file === "_thumbnails" ||
-        file === "_trash" || file === "node_modules" || file === ".next" ||
-        file === ".git" || file === "deployments" || file === "_backups" ||
-        file.startsWith("watchdog_") || file.endsWith(".tmp")
+        file.endsWith(".enc") || file.startsWith("_") || file === "node_modules" || file.startsWith(".") ||
+        file === "deployments" || file.startsWith("watchdog_") || file.endsWith(".tmp")
       ) continue;
 
       const fullPath = path.join(dirPath, entry.name);
@@ -1242,7 +1240,7 @@ const getAllFiles = (dirPath, db, arrayOfFiles = []) => {
   if (!fs.existsSync(dirPath)) return arrayOfFiles;
   const files = fs.readdirSync(dirPath);
   files.forEach((file) => {
-    if (file === "db.json" || file === "notes.json" || file === "pm2-debug.txt" || file.endsWith(".enc") || file === "_vault" || file === "_thumbnails" || file === "_trash" || file === "node_modules" || file === ".next" || file === ".git" || file === "deployments" || file === "_backups" || file.startsWith("watchdog_") || file.endsWith(".tmp")) return;
+    if (file === "db.json" || file === "notes.json" || file === "pm2-debug.txt" || file.endsWith(".enc") || file.startsWith("_") || file === "node_modules" || file.startsWith(".") || file === "deployments" || file.startsWith("watchdog_") || file.endsWith(".tmp")) return;
     const fullPath = path.join(dirPath, file);
     if (fs.statSync(fullPath).isDirectory()) {
       arrayOfFiles = getAllFiles(fullPath, db, arrayOfFiles);
@@ -1384,12 +1382,11 @@ app.post("/admin/rescan-files", requireAuth, async (req, res) => {
       if (!fs.existsSync(dirPath)) return;
       const entries = fs.readdirSync(dirPath);
       for (const entry of entries) {
-        if (entry === "db.json") continue;
+        if (entry === "db.json" || entry.startsWith("_") || entry.startsWith(".")) continue;
         const fullPath = path.join(dirPath, entry);
         const stat = fs.statSync(fullPath);
 
         if (stat.isDirectory()) {
-          if (IGNORED_DIRS.has(entry)) continue;
           const folderKey = relFolder === "root" ? entry : `${relFolder}/${entry}`;
           // Register folder in db.folders
           if (!db.folders[folderKey]) {
@@ -4587,7 +4584,7 @@ app.get("/admin/folder-tree", requireAuth, (req, res) => {
       if (!fs.existsSync(dirPath)) return;
       const entries = fs.readdirSync(dirPath, { withFileTypes: true });
       entries.forEach((entry) => {
-        if (entry.name === "db.json" || entry.name === "_thumbnails" || entry.name === "_trash" || entry.name === "_vault") return;
+        if (entry.name === "db.json" || entry.name.startsWith("_") || entry.name.startsWith(".")) return;
         if (entry.isDirectory()) {
           const fullPath = path.join(dirPath, entry.name);
           const relativePath = path.relative(UPLOAD_PATH, fullPath).replace(/\\/g, "/");
