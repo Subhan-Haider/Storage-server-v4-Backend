@@ -9664,7 +9664,8 @@ app.post("/api/vault/disable", requireAuth, (req, res) => {
 
 app.post("/api/vault/move-in", requireAuth, (req, res) => {
   const { folder, name } = req.body;
-  const safeFolder = folder === "root" ? "" : (folder || "");
+  const targetFolder = (folder === "" || !folder) ? "root" : folder;
+  const safeFolder = targetFolder === "root" ? "" : targetFolder;
   const email = req.user.email || req.user.uid;
   const sourcePath = path.join(UPLOAD_PATH, safeFolder, name);
   const destDir = path.join(UPLOAD_PATH, "_vault", email);
@@ -9675,10 +9676,15 @@ app.post("/api/vault/move-in", requireAuth, (req, res) => {
   
   fs.renameSync(sourcePath, destPath);
   
-  const index = fileCache.findIndex(f => f.folder === safeFolder && f.name === name);
-  if (index !== -1) {
-    fileCache.splice(index, 1);
-  }
+  // Remove from fileCache
+  fileCache = fileCache.filter(f => !( (f.folder === targetFolder || f.folder === safeFolder || (targetFolder === "root" && (f.folder === "root" || f.folder === ""))) && f.name === name ));
+  
+  try {
+    const db = readDb();
+    delete db.files[`${targetFolder}/${name}`];
+    delete db.files[`${safeFolder}/${name}`];
+    writeDb(db);
+  } catch (e) {}
   
   res.json({ success: true });
 });
@@ -9692,29 +9698,35 @@ app.post("/api/vault/bulk-move-in", requireAuth, (req, res) => {
   const destDir = path.join(UPLOAD_PATH, "_vault", email);
   if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
 
+  const db = readDb();
   let moved = 0;
   files.forEach(({ folder, name }) => {
-    const safeFolder = folder === "root" ? "" : (folder || "");
+    const targetFolder = (folder === "" || !folder) ? "root" : folder;
+    const safeFolder = targetFolder === "root" ? "" : targetFolder;
     const sourcePath = path.join(UPLOAD_PATH, safeFolder, name);
     const destPath = path.join(destDir, name);
     
     if (fs.existsSync(sourcePath)) {
       fs.renameSync(sourcePath, destPath);
       
-      const index = fileCache.findIndex(f => f.folder === safeFolder && f.name === name);
-      if (index !== -1) {
-        fileCache.splice(index, 1);
-      }
+      fileCache = fileCache.filter(f => !( (f.folder === targetFolder || f.folder === safeFolder || (targetFolder === "root" && (f.folder === "root" || f.folder === ""))) && f.name === name ));
+      delete db.files[`${targetFolder}/${name}`];
+      delete db.files[`${safeFolder}/${name}`];
       moved++;
     }
   });
+
+  try {
+    writeDb(db);
+  } catch (e) {}
 
   res.json({ success: true, moved });
 });
 
 app.post("/api/vault/move-out", requireAuth, (req, res) => {
   const { folder, name } = req.body;
-  const safeFolder = folder === "root" ? "" : (folder || "");
+  const targetFolder = (folder === "" || !folder) ? "root" : folder;
+  const safeFolder = targetFolder === "root" ? "" : targetFolder;
   const email = req.user.email || req.user.uid;
   const sourcePath = path.join(UPLOAD_PATH, "_vault", email, name);
   const destDir = path.join(UPLOAD_PATH, safeFolder);
@@ -9736,17 +9748,36 @@ app.post("/api/vault/move-out", requireAuth, (req, res) => {
   else if ([".exe", ".apk", ".msi", ".dmg"].includes(ext)) type = "installer";
   else if ([".txt", ".md", ".json", ".csv", ".xml"].includes(ext)) type = "code";
 
-  fileCache.push({
+  const db = readDb();
+  const customBaseUrl = db.settings?.customBaseUrl || "";
+  const thumbFilename = `${name}-thumb.webp`;
+  const hasThumb = fs.existsSync(path.join(THUMBNAIL_PATH, thumbFilename));
+
+  const newEntry = {
     name: name,
-    folder: folder,
+    folder: targetFolder,
     size: stats.size,
     type,
     createdAt: stats.birthtime.toISOString(),
-    url: `/file-serve/${folder}/${name}`,
+    url: customBaseUrl ? `${customBaseUrl}/file-serve/${targetFolder}/${name}` : `/file-serve/${targetFolder}/${name}`,
+    thumbnailUrl: hasThumb ? (customBaseUrl ? `${customBaseUrl}/thumbnails/${thumbFilename}` : `/thumbnails/${thumbFilename}`) : null,
     isPublic: false,
     pinned: false,
-    downloads: 0
-  });
+    downloads: 0,
+    owner: req.user.email
+  };
+
+  fileCache = [newEntry, ...fileCache.filter(f => !( (f.folder === targetFolder || f.folder === safeFolder) && f.name === name ))];
+
+  db.files[`${targetFolder}/${name}`] = {
+    isPublic: false,
+    owner: req.user.email,
+    downloads: 0,
+    pinned: false,
+    tags: [],
+    note: ""
+  };
+  writeDb(db);
 
   res.json({ success: true });
 });
@@ -9773,13 +9804,17 @@ app.post("/api/vault/bulk-move-out", requireAuth, (req, res) => {
     return res.status(400).json({ error: "Files array is required" });
   }
 
-  const safeFolder = folder === "root" ? "" : (folder || "");
+  const targetFolder = (folder === "" || !folder) ? "root" : folder;
+  const safeFolder = targetFolder === "root" ? "" : targetFolder;
   const email = req.user.email || req.user.uid;
   const vaultDir = path.join(UPLOAD_PATH, "_vault", email);
   const destDir = path.join(UPLOAD_PATH, safeFolder);
   if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
 
+  const db = readDb();
+  const customBaseUrl = db.settings?.customBaseUrl || "";
   let movedCount = 0;
+
   files.forEach(item => {
     const name = typeof item === "string" ? item : item.name;
     const sourcePath = path.join(vaultDir, name);
@@ -9799,22 +9834,40 @@ app.post("/api/vault/bulk-move-out", requireAuth, (req, res) => {
         else if ([".exe", ".apk", ".msi", ".dmg"].includes(ext)) type = "installer";
         else if ([".txt", ".md", ".json", ".csv", ".xml"].includes(ext)) type = "code";
 
-        fileCache.push({
+        const thumbFilename = `${name}-thumb.webp`;
+        const hasThumb = fs.existsSync(path.join(THUMBNAIL_PATH, thumbFilename));
+
+        const newEntry = {
           name: name,
-          folder: folder || "root",
+          folder: targetFolder,
           size: stats.size,
           type,
           createdAt: stats.birthtime.toISOString(),
-          url: `/file-serve/${folder || "root"}/${name}`,
+          url: customBaseUrl ? `${customBaseUrl}/file-serve/${targetFolder}/${name}` : `/file-serve/${targetFolder}/${name}`,
+          thumbnailUrl: hasThumb ? (customBaseUrl ? `${customBaseUrl}/thumbnails/${thumbFilename}` : `/thumbnails/${thumbFilename}`) : null,
           isPublic: false,
           pinned: false,
-          downloads: 0
-        });
+          downloads: 0,
+          owner: req.user.email
+        };
+
+        fileCache = [newEntry, ...fileCache.filter(f => !( (f.folder === targetFolder || f.folder === safeFolder) && f.name === name ))];
+
+        db.files[`${targetFolder}/${name}`] = {
+          isPublic: false,
+          owner: req.user.email,
+          downloads: 0,
+          pinned: false,
+          tags: [],
+          note: ""
+        };
       } catch (e) {
         console.error("Error moving vault file:", name, e);
       }
     }
   });
+
+  try { writeDb(db); } catch (e) {}
 
   res.json({ success: true, moved: movedCount });
 });
