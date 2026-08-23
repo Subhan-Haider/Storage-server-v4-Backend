@@ -1376,7 +1376,7 @@ const upload = multer({
 app.post("/admin/rescan-files", requireAuth, async (req, res) => {
   try {
     const db = readDb();
-    const IGNORED_DIRS = new Set(["_thumbnails", "_trash", "_backups"]);
+    const IGNORED_DIRS = new Set(["_thumbnails", "_trash", "_backups", "_vault"]);
     let added = 0;
     let foldersAdded = 0;
 
@@ -1914,7 +1914,7 @@ app.get("/admin/stats", requireAuth, (req, res) => {
     try {
       const items = fs.readdirSync(UPLOAD_PATH);
       items.forEach(item => {
-        if (item === "_thumbnails" || item === "_trash" || item === "db.json") return;
+        if (item === "_thumbnails" || item === "_trash" || item === "_vault" || item === "db.json") return;
         const fullPath = path.join(UPLOAD_PATH, item);
         try {
           if (fs.statSync(fullPath).isDirectory()) {
@@ -1980,7 +1980,7 @@ app.post("/admin/generate-thumbnails", requireAuth, async (req, res) => {
   async function scanDir(dir) {
     const items = await fsPromises.readdir(dir).catch(() => []);
     for (const item of items) {
-      if (item === "_thumbnails" || item === "_trash" || item === "db.json") continue;
+      if (item === "_thumbnails" || item === "_trash" || item === "_vault" || item === "db.json") continue;
       const fullPath = path.join(dir, item);
       const stat = await fsPromises.stat(fullPath).catch(() => null);
       if (!stat) continue;
@@ -4587,7 +4587,7 @@ app.get("/admin/folder-tree", requireAuth, (req, res) => {
       if (!fs.existsSync(dirPath)) return;
       const entries = fs.readdirSync(dirPath, { withFileTypes: true });
       entries.forEach((entry) => {
-        if (entry.name === "db.json" || entry.name === "_thumbnails" || entry.name === "_trash") return;
+        if (entry.name === "db.json" || entry.name === "_thumbnails" || entry.name === "_trash" || entry.name === "_vault") return;
         if (entry.isDirectory()) {
           const fullPath = path.join(dirPath, entry.name);
           const relativePath = path.relative(UPLOAD_PATH, fullPath).replace(/\\/g, "/");
