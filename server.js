@@ -6952,6 +6952,7 @@ function checkSubdomainAvailabilityInternal(subdomain, baseDomain = "lootops.me"
     if (collidingRoute) {
       return {
         available: false,
+        canTransfer: true,
         subdomain: cleanSub,
         baseDomain: cleanBase,
         fullDomain,
