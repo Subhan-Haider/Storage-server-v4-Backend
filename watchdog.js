@@ -6,7 +6,7 @@ const osUtils = require("os-utils");
 const https = require("https");
 const http = require("http");
 
-const UPLOAD_PATH = process.env.UPLOAD_PATH || "/var/www/storage/uploads";
+const UPLOAD_PATH = process.env.UPLOAD_PATH || (os.platform() === 'win32' ? path.join(__dirname, '../uploads') : "/var/www/storage/uploads");
 const WATCHDOG_LOG_PATH = path.join(UPLOAD_PATH, "watchdog_log.jsonl");
 const WATCHDOG_STATE_PATH = path.join(UPLOAD_PATH, "watchdog_state.json");
 
@@ -181,7 +181,14 @@ async function performNetworkRecovery(state) {
   const isWindows = os.platform() === 'win32';
   
   if (isWindows) {
-    appendLog("info", "network", "recovery_skipped", "Skipped interface restart on Windows environment");
+    appendLog("info", "network", "recovery_attempt", "Attempting interface restart on Windows environment");
+    await execCommand("ipconfig /flushdns");
+    await new Promise(r => setTimeout(r, 2000));
+    const stillOffline = !(await checkInternet(state.config.pingTargets)).ok;
+    if (stillOffline) {
+      // Just log for Windows since resetting network interface requires specific name or admin privileges
+      appendLog("critical", "network", "restart_network_failed", "Network interface restart requires admin privileges or specific adapter name on Windows.");
+    }
     return;
   }
 
@@ -281,7 +288,11 @@ async function runWatchdogCycle(force = false) {
           appendLog("success", "network", "recovery_success", `Internet restored after recovery actions (${reCheck.latency}ms latency).`);
         } else if (state.config.rebootOnMaxFailures) {
           appendLog("critical", "system", "auto_reboot", "Internet completely offline. Auto-reboot triggered.");
-          if (os.platform() !== 'win32') execCommand("sudo reboot");
+          if (os.platform() === 'win32') {
+            execCommand("shutdown /r /t 0 /f /c \"Watchdog network recovery reboot\"");
+          } else {
+            execCommand("sudo reboot");
+          }
         }
       } else {
         appendLog("critical", "network", "max_recovery_reached", "Internet offline. Max automated recovery attempts reached today.");
