@@ -493,7 +493,15 @@ async function deployProject(projectId) {
     if (project.repository === "raw") {
       appendLog(projectId, `Creating raw static deployment...`, "info");
       fs.mkdirSync(tempDir, { recursive: true });
-      fs.writeFileSync(path.join(tempDir, "index.html"), project.rawContent || "<h1>Hello World</h1>");
+      if (!fs.existsSync(path.join(tempDir, "index.html"))) {
+        fs.writeFileSync(path.join(tempDir, "index.html"), project.rawContent || "<h1>Hello World</h1>");
+      } else {
+        const onDisk = fs.readFileSync(path.join(tempDir, "index.html"), "utf8");
+        if (project.rawContent !== onDisk) {
+          updateProject(projectId, { rawContent: onDisk });
+          project.rawContent = onDisk;
+        }
+      }
     } else {
       if (!fs.existsSync(path.join(tempDir, ".git"))) {
         appendLog(projectId, `Cloning repository: ${repoUrl}...`, "info");

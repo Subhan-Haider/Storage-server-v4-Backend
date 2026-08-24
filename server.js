@@ -8021,6 +8021,12 @@ app.post("/api/deployments/file/:id", requireAuth, (req, res) => {
   if (!targetPath.startsWith(projectDir)) return res.status(403).json({ error: "Access denied" });
   
   fs.writeFileSync(targetPath, content, "utf8");
+
+  const project = deploymentEngine.getProject(req.params.id);
+  if (project && project.repository === "raw" && filePath.replace(/^\//, '') === "index.html") {
+    deploymentEngine.updateProject(req.params.id, { rawContent: content });
+  }
+
   res.json({ success: true });
 });
 
