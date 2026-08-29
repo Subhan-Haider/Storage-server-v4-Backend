@@ -1365,7 +1365,7 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 500 * 1024 * 1024 } // 500MB
+  limits: { fileSize: 2000 * 1024 * 1024 } // 2GB
 });
 
 // =====================
@@ -8400,7 +8400,7 @@ app.post("/api/deployments/clean-cache", requireAuth, async (req, res) => {
   }
 });
 
-const uploadDeployMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
+const uploadDeployMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2000 * 1024 * 1024 } });
 
 app.get("/api/deployments/export-backup", requireAuth, (req, res) => {
   const backup = deploymentEngine.exportAllProjectsBackup();
