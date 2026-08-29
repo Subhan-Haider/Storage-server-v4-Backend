@@ -1317,7 +1317,7 @@ const ALLOWED_EXTENSIONS = new Set([
   // Audio
   ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a",
   // Documents
-  ".pdf", ".txt", ".md",
+  ".pdf", ".txt", ".md", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
   // Code
   ".html", ".htm", ".css", ".js", ".ts", ".jsx", ".tsx",
   ".py", ".json", ".xml", ".csv", ".yaml", ".yml",
