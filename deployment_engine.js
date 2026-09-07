@@ -116,11 +116,23 @@ function deleteProject(id) {
   const newProjects = projects.filter(p => p.id !== id);
   writeProjects(newProjects);
 }
+function generateProjectId(name, projects) {
+  if (!name) return crypto.randomUUID();
+  const baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+  if (!baseId) return crypto.randomUUID();
+  let id = baseId;
+  let counter = 1;
+  while (projects.find(p => p.id === id)) {
+    id = `${baseId}-${counter}`;
+    counter++;
+  }
+  return id;
+}
 
 function createProject(data) {
   const projects = readProjects();
   const newProject = {
-    id: crypto.randomUUID(),
+    id: generateProjectId(data.name, projects),
     name: data.name,
     description: data.description || "",
     repository: data.repository,
