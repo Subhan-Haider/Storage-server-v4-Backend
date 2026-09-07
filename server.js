@@ -1369,7 +1369,7 @@ const upload = multer({
 });
 
 // =====================
-// RESCAN FILESYSTEM → db.json
+// RESCAN FILESYSTEM → db.json  
 // =====================
 app.post("/admin/rescan-files", requireAuth, async (req, res) => {
   try {

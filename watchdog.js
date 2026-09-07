@@ -17,7 +17,7 @@ const DEFAULT_CONFIG = {
   checkIntervalMs: 30000,
   services: ["docker", "nginx", "cloud-backend"],
   maxRecoveryAttempts: 5,
-  rebootOnMaxFailures: false,
+  rebootOnMaxFailures: true, // Changed from false to true to allow auto-reboot
   maxRebootsPerHour: 1,
   notificationWebhooks: {
     telegram: "",
@@ -149,7 +149,6 @@ async function checkInternet(targets = ["1.1.1.1", "8.8.8.8"]) {
 
 async function checkServiceStatus(service) {
   const isWindows = os.platform() === 'win32';
-  if (isWindows) return true; // Mock as online on Windows development
   if (service === "cloud-backend") {
     const res = await execCommand("pm2 jlist");
     if (res.success) {
@@ -159,19 +158,22 @@ async function checkServiceStatus(service) {
         return p && p.pm2_env && p.pm2_env.status === "online";
       } catch {}
     }
-    return true;
+    return true; // default to true if pm2 isn't parsable to avoid infinite loop
   }
+
+  if (isWindows) return true; // Mock as online on Windows development for other linux services
   const res = await execCommand(`systemctl is-active ${service}`);
   return res.output === 'active';
 }
 
 async function restartService(service) {
   const isWindows = os.platform() === 'win32';
-  if (isWindows) return true;
   if (service === "cloud-backend") {
     const res = await execCommand("pm2 restart cloud-backend");
     return res.success;
   }
+
+  if (isWindows) return true;
   const res = await execCommand(`sudo systemctl restart ${service}`);
   return res.success;
 }
@@ -183,11 +185,24 @@ async function performNetworkRecovery(state) {
   if (isWindows) {
     appendLog("info", "network", "recovery_attempt", "Attempting interface restart on Windows environment");
     await execCommand("ipconfig /flushdns");
-    await new Promise(r => setTimeout(r, 2000));
-    const stillOffline = !(await checkInternet(state.config.pingTargets)).ok;
+    await execCommand("ipconfig /release");
+    await execCommand("ipconfig /renew");
+    await new Promise(r => setTimeout(r, 4000));
+    
+    let stillOffline = !(await checkInternet(state.config.pingTargets)).ok;
+    
     if (stillOffline) {
-      // Just log for Windows since resetting network interface requires specific name or admin privileges
-      appendLog("critical", "network", "restart_network_failed", "Network interface restart requires admin privileges or specific adapter name on Windows.");
+      appendLog("info", "network", "recovery_attempt_wifi", "Attempting to restart Wi-Fi adapter via netsh");
+      await execCommand('netsh interface set interface "Wi-Fi" admin=disable');
+      await new Promise(r => setTimeout(r, 2000));
+      await execCommand('netsh interface set interface "Wi-Fi" admin=enable');
+      
+      await new Promise(r => setTimeout(r, 5000));
+      stillOffline = !(await checkInternet(state.config.pingTargets)).ok;
+      
+      if (stillOffline) {
+        appendLog("critical", "network", "restart_network_failed", "Network interface restart requires admin privileges or completely failed on Windows.");
+      }
     }
     return;
   }
