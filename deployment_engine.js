@@ -150,7 +150,9 @@ function createProject(data) {
     installCmd: data.installCmd || "",
     buildCmd: data.buildCmd || "",
     startCmd: data.startCmd || "",
-    rawContent: data.rawContent || ""
+    rawContent: data.rawContent || "",
+    owner: data.owner || null,
+    ownerId: data.ownerId || null
   };
   projects.push(newProject);
   writeProjects(projects);

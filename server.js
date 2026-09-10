@@ -6721,7 +6721,38 @@ app.get("/admin/system/stream", requireAuth, (req, res) => {
 // DEPLOYMENTS & ANALYTICS API
 // =====================
 
-app.get("/api/deployments/uptime/:id", requireAuth, (req, res) => {
+function checkProjectAccess(project, user) {
+  if (!project || !user) return false;
+  if (user.role === "super_admin" || user.role === "admin") return true;
+  const userEmail = (user.email || "").toLowerCase();
+  const userUid = user.uid;
+  const pOwner = (project.owner || "").toLowerCase();
+  if (pOwner && pOwner === userEmail) return true;
+  if (project.ownerId && project.ownerId === userUid) return true;
+  return false;
+}
+
+const requireProjectAccess = (req, res, next) => {
+  const id = req.params.id || req.params.projectId;
+  if (!id) return res.status(400).json({ error: "Missing project ID" });
+  const project = deploymentEngine.getProject(id);
+  if (!project) return res.status(404).json({ error: "Project not found" });
+  if (!checkProjectAccess(project, req.user)) {
+    return res.status(403).json({ error: "Access denied: you do not have permission for this deployment project." });
+  }
+  req.project = project;
+  next();
+};
+
+const requireDeploymentAdmin = (req, res, next) => {
+  if (req.user && (req.user.role === "super_admin" || req.user.role === "admin")) {
+    return next();
+  }
+  return res.status(403).json({ error: "Administrator privileges required" });
+};
+
+
+app.get("/api/deployments/uptime/:id", requireAuth, requireProjectAccess, (req, res) => {
   const { id } = req.params;
   const uptimePath = path.join(UPLOAD_PATH, "deployments", id, "uptime.json");
   if (!fs.existsSync(uptimePath)) return res.json({ history: [] });
@@ -6779,7 +6810,7 @@ app.post("/api/analytics/track", (req, res) => {
   res.json({ success: true });
 });
 
-app.get("/api/deployments/analytics/:id", requireAuth, (req, res) => {
+app.get("/api/deployments/analytics/:id", requireAuth, requireProjectAccess, (req, res) => {
   const stats = analyticsEngine.readStats(req.params.id) || null;
   res.json({ success: true, stats });
 });
@@ -7891,13 +7922,13 @@ app.post("/api/forms/submit/:projectId", formsUpload.none(), (req, res) => {
 });
 
 // Authenticated endpoint to read forms
-app.get("/api/deployments/forms/:id", requireAuth, (req, res) => {
+app.get("/api/deployments/forms/:id", requireAuth, requireProjectAccess, (req, res) => {
   const forms = formsEngine.readForms(req.params.id);
   res.json({ success: true, forms });
 });
 
 // Authenticated endpoint to delete a single form submission
-app.delete("/api/deployments/forms/:projectId/:submissionId", requireAuth, (req, res) => {
+app.delete("/api/deployments/forms/:projectId/:submissionId", requireAuth, requireProjectAccess, (req, res) => {
   const { projectId, submissionId } = req.params;
   const result = formsEngine.deleteSubmission(projectId, submissionId);
   if (result.success) {
@@ -7908,10 +7939,21 @@ app.delete("/api/deployments/forms/:projectId/:submissionId", requireAuth, (req,
 });
 
 app.get("/api/deployments/projects", requireAuth, (req, res) => {
-  res.json(deploymentEngine.readProjects());
+  const allProjects = deploymentEngine.readProjects();
+  const isAdmin = req.user && (req.user.role === "super_admin" || req.user.role === "admin");
+  if (isAdmin && req.query.mine !== "true") {
+    return res.json(allProjects);
+  }
+  const userEmail = (req.user?.email || "").toLowerCase();
+  const userUid = req.user?.uid;
+  const filtered = allProjects.filter(p => {
+    const pOwner = (p.owner || "").toLowerCase();
+    return (pOwner && pOwner === userEmail) || (p.ownerId && p.ownerId === userUid);
+  });
+  res.json(filtered);
 });
 
-app.get("/api/deployments/metrics/:id", requireAuth, (req, res) => {
+app.get("/api/deployments/metrics/:id", requireAuth, requireProjectAccess, (req, res) => {
   const project = deploymentEngine.getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "Project not found" });
 
@@ -7942,13 +7984,13 @@ app.get("/api/deployments/metrics/:id", requireAuth, (req, res) => {
   }
 });
 
-app.get("/api/deployments/:id", requireAuth, (req, res) => {
+app.get("/api/deployments/:id", requireAuth, requireProjectAccess, (req, res) => {
   const project = deploymentEngine.getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "Project not found" });
   res.json({ success: true, project });
 });
 
-app.get("/api/deployments/files/:id", requireAuth, (req, res) => {
+app.get("/api/deployments/files/:id", requireAuth, requireProjectAccess, (req, res) => {
   const project = deploymentEngine.getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "Project not found" });
 
@@ -7989,7 +8031,7 @@ app.get("/api/deployments/files/:id", requireAuth, (req, res) => {
   }
 });
 
-app.get("/api/deployments/file/:id", requireAuth, (req, res) => {
+app.get("/api/deployments/file/:id", requireAuth, requireProjectAccess, (req, res) => {
   const filePath = req.query.path;
   if (!filePath) return res.status(400).json({ error: "Path required" });
 
@@ -8011,7 +8053,7 @@ app.get("/api/deployments/file/:id", requireAuth, (req, res) => {
   res.json({ success: true, content });
 });
 
-app.post("/api/deployments/file/:id", requireAuth, (req, res) => {
+app.post("/api/deployments/file/:id", requireAuth, requireProjectAccess, (req, res) => {
   const filePath = req.body.path;
   const content = req.body.content;
   if (!filePath || content === undefined) return res.status(400).json({ error: "Path and content required" });
@@ -8031,7 +8073,7 @@ app.post("/api/deployments/file/:id", requireAuth, (req, res) => {
   res.json({ success: true });
 });
 
-app.post("/api/deployments/commit/:id", requireAuth, async (req, res) => {
+app.post("/api/deployments/commit/:id", requireAuth, requireProjectAccess, async (req, res) => {
   const { path: filePath, content, message } = req.body;
   if (!filePath || content === undefined || !message) return res.status(400).json({ error: "Path, content, and message required" });
 
@@ -8137,11 +8179,24 @@ app.post("/api/deployments/projects", requireAuth, (req, res) => {
     }
   }
 
-  const project = deploymentEngine.createProject(req.body);
+  const projectData = {
+    ...req.body,
+    owner: req.user?.email || null,
+    ownerId: req.user?.uid || null
+  };
+  const project = deploymentEngine.createProject(projectData);
   res.json({ success: true, project });
 });
 
-app.post("/api/deployments/projects/:id", requireAuth, async (req, res) => {
+app.post("/api/deployments/projects/:id", requireAuth, requireProjectAccess, async (req, res) => {
+  // Only admins can change project owner
+  if (req.body.owner !== undefined || req.body.ownerId !== undefined) {
+    const isAdmin = req.user && (req.user.role === "super_admin" || req.user.role === "admin");
+    if (!isAdmin) {
+      delete req.body.owner;
+      delete req.body.ownerId;
+    }
+  }
   // Sanitize domains if provided
   if (req.body.domains && Array.isArray(req.body.domains)) {
     req.body.domains = req.body.domains.map(d => 
@@ -8226,6 +8281,9 @@ app.post("/api/deployments/transfer-domain", requireAuth, async (req, res) => {
     if (!targetProject) {
       return res.status(404).json({ error: "Target project not found" });
     }
+    if (!checkProjectAccess(targetProject, req.user)) {
+      return res.status(403).json({ error: "Access denied: you do not own the target deployment project." });
+    }
 
     let previousOwner = null;
 
@@ -8289,7 +8347,7 @@ app.post("/api/deployments/transfer-domain", requireAuth, async (req, res) => {
   }
 });
 
-app.delete("/api/deployments/projects/:id", requireAuth, async (req, res) => {
+app.delete("/api/deployments/projects/:id", requireAuth, requireProjectAccess, async (req, res) => {
   try {
     const project = deploymentEngine.getProject(req.params.id);
     if (!project) return res.status(404).json({ error: "Project not found" });
@@ -8328,7 +8386,7 @@ app.delete("/api/deployments/projects/:id", requireAuth, async (req, res) => {
   }
 });
 
-app.post("/api/deployments/trigger/:id", requireAuth, (req, res) => {
+app.post("/api/deployments/trigger/:id", requireAuth, requireProjectAccess, (req, res) => {
   const { id } = req.params;
   const project = deploymentEngine.getProject(id);
   // Trigger asynchronously
@@ -8341,19 +8399,19 @@ app.post("/api/deployments/trigger/:id", requireAuth, (req, res) => {
   res.json({ success: true, message: "Deployment started" });
 });
 
-app.post("/api/deployments/stop/:id", requireAuth, async (req, res) => {
+app.post("/api/deployments/stop/:id", requireAuth, requireProjectAccess, async (req, res) => {
   const { id } = req.params;
   await deploymentEngine.stopProject(id);
   res.json({ success: true, message: "Project stopped" });
 });
 
-app.post("/api/deployments/env/:id", requireAuth, (req, res) => {
+app.post("/api/deployments/env/:id", requireAuth, requireProjectAccess, (req, res) => {
   const { id } = req.params;
   const project = deploymentEngine.updateProject(id, { env: req.body.env });
   res.json({ success: true, project });
 });
 
-app.post("/api/deployments/rollback/:id", requireAuth, async (req, res) => {
+app.post("/api/deployments/rollback/:id", requireAuth, requireProjectAccess, async (req, res) => {
   const { id } = req.params;
   try {
     await deploymentEngine.rollbackProject(id);
@@ -8364,16 +8422,16 @@ app.post("/api/deployments/rollback/:id", requireAuth, async (req, res) => {
 });
 
 // Global Deployment Settings & Bulk Actions
-app.get("/api/deployments/global-settings", requireAuth, (req, res) => {
+app.get("/api/deployments/global-settings", requireAuth, requireDeploymentAdmin, (req, res) => {
   res.json(deploymentEngine.readGlobalSettings());
 });
 
-app.post("/api/deployments/global-settings", requireAuth, (req, res) => {
+app.post("/api/deployments/global-settings", requireAuth, requireDeploymentAdmin, (req, res) => {
   const updated = deploymentEngine.writeGlobalSettings(req.body);
   res.json({ success: true, settings: updated });
 });
 
-app.post("/api/deployments/restart-all", requireAuth, async (req, res) => {
+app.post("/api/deployments/restart-all", requireAuth, requireDeploymentAdmin, async (req, res) => {
   try {
     const result = await deploymentEngine.restartAllRunningProjects();
     res.json({ success: true, ...result });
@@ -8382,7 +8440,7 @@ app.post("/api/deployments/restart-all", requireAuth, async (req, res) => {
   }
 });
 
-app.post("/api/deployments/stop-all", requireAuth, async (req, res) => {
+app.post("/api/deployments/stop-all", requireAuth, requireDeploymentAdmin, async (req, res) => {
   try {
     const result = await deploymentEngine.stopAllProjects();
     res.json({ success: true, ...result });
@@ -8391,7 +8449,7 @@ app.post("/api/deployments/stop-all", requireAuth, async (req, res) => {
   }
 });
 
-app.post("/api/deployments/clean-cache", requireAuth, async (req, res) => {
+app.post("/api/deployments/clean-cache", requireAuth, requireDeploymentAdmin, async (req, res) => {
   try {
     const result = await deploymentEngine.cleanBuildCache();
     res.json({ success: true, ...result });
@@ -8402,7 +8460,7 @@ app.post("/api/deployments/clean-cache", requireAuth, async (req, res) => {
 
 const uploadDeployMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10000 * 1024 * 1024 } });
 
-app.get("/api/deployments/export-backup", requireAuth, (req, res) => {
+app.get("/api/deployments/export-backup", requireAuth, requireDeploymentAdmin, (req, res) => {
   const backup = deploymentEngine.exportAllProjectsBackup();
   res.setHeader("Content-Disposition", `attachment; filename="deployments_backup_${new Date().toISOString().split('T')[0]}.json"`);
   res.setHeader("Content-Type", "application/json");
@@ -8553,16 +8611,16 @@ To restore: Upload this .zip in LootOps Deployments -> Restore / Deploy from Bac
 };
 
 // Explicit route registrations for fleet archive
-app.get("/api/deployments/export-zip", requireAuth, handleExportAllZip);
-app.get("/api/deployments/backup/zip", requireAuth, handleExportAllZip);
-app.get("/api/deployments/fleet-backup.zip", requireAuth, handleExportAllZip);
-app.get("/api/deployments/export-all-zip", requireAuth, handleExportAllZip);
-app.get("/api/deployments/backup-fleet", requireAuth, handleExportAllZip);
+app.get("/api/deployments/export-zip", requireAuth, requireDeploymentAdmin, handleExportAllZip);
+app.get("/api/deployments/backup/zip", requireAuth, requireDeploymentAdmin, handleExportAllZip);
+app.get("/api/deployments/fleet-backup.zip", requireAuth, requireDeploymentAdmin, handleExportAllZip);
+app.get("/api/deployments/export-all-zip", requireAuth, requireDeploymentAdmin, handleExportAllZip);
+app.get("/api/deployments/backup-fleet", requireAuth, requireDeploymentAdmin, handleExportAllZip);
 
 // Explicit route registrations for single project archive
-app.get("/api/deployments/export-zip/:id", requireAuth, handleExportSingleZip);
-app.get("/api/deployments/backup/:id", requireAuth, handleExportSingleZip);
-app.get("/api/deployments/backup-zip/:id", requireAuth, handleExportSingleZip);
+app.get("/api/deployments/export-zip/:id", requireAuth, requireProjectAccess, handleExportSingleZip);
+app.get("/api/deployments/backup/:id", requireAuth, requireProjectAccess, handleExportSingleZip);
+app.get("/api/deployments/backup-zip/:id", requireAuth, requireProjectAccess, handleExportSingleZip);
 
 // Restore / Deploy from Backup (.zip or JSON)
 app.post(["/api/deployments/restore", "/api/deployments/restore/:id"], requireAuth, uploadDeployMemory.single("file"), async (req, res) => {
@@ -8604,7 +8662,7 @@ app.post("/api/deployments/import-backup", requireAuth, (req, res) => {
 });
 
 // Logs endpoint via SSE
-app.get("/api/deployments/logs/:id", (req, res) => {
+app.get("/api/deployments/logs/:id", requireAuth, requireProjectAccess, (req, res) => {
   const { id } = req.params;
   const token = req.query.token;
   // Allow token via query param since EventSource can't set headers
@@ -8661,7 +8719,7 @@ app.post("/api/settings/ai", requireAuth, (req, res) => {
   res.json({ success: true, message: "AI settings saved successfully." });
 });
 
-app.post("/api/deployments/fix/:id", requireAuth, async (req, res) => {
+app.post("/api/deployments/fix/:id", requireAuth, requireProjectAccess, async (req, res) => {
   const { id } = req.params;
   const { logs } = req.body;
   const project = deploymentEngine.getProject(id);
@@ -8689,7 +8747,7 @@ app.post("/api/deployments/fix/:id", requireAuth, async (req, res) => {
   }
 });
 
-app.post("/api/deployments/fix-port/:id", requireAuth, async (req, res) => {
+app.post("/api/deployments/fix-port/:id", requireAuth, requireProjectAccess, async (req, res) => {
   const { id } = req.params;
   const project = deploymentEngine.getProject(id);
   if (!project) return res.status(404).json({ error: "Project not found" });
