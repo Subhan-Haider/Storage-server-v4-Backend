@@ -129,17 +129,56 @@ function generateProjectId(name, projects) {
   return id;
 }
 
+function generateAutoDomain(nameOrId, projects, baseDomain) {
+  const cleanBase = (baseDomain || "subhan.tech").toLowerCase().trim().replace(/^\./, '');
+  const slug = (nameOrId || "app")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '') || "app";
+  
+  let candidate = `${slug}.${cleanBase}`;
+  let counter = 1;
+  
+  const isDomainTaken = (d) => {
+    return projects.some(p => {
+      if (Array.isArray(p.domains) && p.domains.some(dom => dom && dom.toLowerCase() === d.toLowerCase())) return true;
+      if (p.domain && p.domain.toLowerCase() === d.toLowerCase()) return true;
+      return false;
+    });
+  };
+
+  while (isDomainTaken(candidate)) {
+    candidate = `${slug}-${counter}.${cleanBase}`;
+    counter++;
+  }
+  return candidate;
+}
+
 function createProject(data) {
   const projects = readProjects();
+  const id = generateProjectId(data.name, projects);
+  const globalSettings = readGlobalSettings();
+  const baseDomain = globalSettings.defaultBaseDomain || "subhan.tech";
+
+  let initialDomains = Array.isArray(data.domains) 
+    ? data.domains.map(d => typeof d === 'string' ? d.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim() : d).filter(Boolean)
+    : (data.domain ? [data.domain.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim()] : []);
+
+  // If no domains provided, automatically assign a unique subdomain!
+  if (initialDomains.length === 0) {
+    const autoDomain = generateAutoDomain(data.name || id, projects, baseDomain);
+    initialDomains = [autoDomain];
+  }
+
   const newProject = {
-    id: generateProjectId(data.name, projects),
+    id,
     name: data.name,
     description: data.description || "",
     repository: data.repository,
     branch: data.branch || "main",
     runtime: data.runtime || "node",
     framework: data.framework || "unknown",
-    domains: data.domains || [],
+    domains: initialDomains,
     status: "idle", // idle, building, running, failed, stopped
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -422,6 +461,59 @@ function sanitizeRepoUrl(url) {
   return url;
 }
 
+const NODE_BUILTIN_MODULES = new Set([
+  "assert", "async_hooks", "buffer", "child_process", "cluster", "console",
+  "constants", "crypto", "dgram", "diagnostics_channel", "dns", "domain",
+  "events", "fs", "fs/promises", "http", "http2", "https", "inspector",
+  "module", "net", "os", "path", "perf_hooks", "process", "punycode",
+  "querystring", "readline", "repl", "stream", "stream/promises",
+  "string_decoder", "timers", "timers/promises", "tls", "trace_events",
+  "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib"
+]);
+
+function extractNodeDependencies(codeString) {
+  const deps = {};
+  if (!codeString || typeof codeString !== "string") return deps;
+
+  // match require('package') or require("package")
+  const requireRegex = /require\s*\(\s*['"]([^'"\/\\]+|@[^'"\/\\]+\/[^'"\/\\]+)['"]/g;
+  let m;
+  while ((m = requireRegex.exec(codeString)) !== null) {
+    const pkgName = m[1];
+    if (!NODE_BUILTIN_MODULES.has(pkgName) && !pkgName.startsWith(".") && !pkgName.startsWith("/")) {
+      deps[pkgName] = "latest";
+    }
+  }
+  // match import ... from 'package'
+  const importRegex = /(?:import\s+.*?from\s+|import\s*)\s*['"]([^'"\/\\]+|@[^'"\/\\]+\/[^'"\/\\]+)['"]/g;
+  while ((m = importRegex.exec(codeString)) !== null) {
+    const pkgName = m[1];
+    if (!NODE_BUILTIN_MODULES.has(pkgName) && !pkgName.startsWith(".") && !pkgName.startsWith("/")) {
+      deps[pkgName] = "latest";
+    }
+  }
+  return deps;
+}
+
+function findNodeServerEntry(dirPath) {
+  const candidates = [
+    "server.js", "app.js", "server.cjs", "server.mjs", "main.js", "index.js",
+    path.join("src", "server.js"), path.join("src", "app.js"), path.join("src", "index.js"),
+    path.join("backend", "server.js"), path.join("backend", "index.js"), path.join("backend", "app.js")
+  ];
+  for (const rel of candidates) {
+    const full = path.join(dirPath, rel);
+    if (fs.existsSync(full)) {
+      try {
+        if (fs.statSync(full).isFile()) {
+          return rel.replace(/\\/g, '/');
+        }
+      } catch(e) {}
+    }
+  }
+  return null;
+}
+
 async function detectFramework(projectPath) {
   if (fs.existsSync(path.join(projectPath, "docker-compose.yml")) || fs.existsSync(path.join(projectPath, "docker-compose.yaml"))) {
     return "docker-compose";
@@ -431,20 +523,35 @@ async function detectFramework(projectPath) {
   }
   const pkgPath = path.join(projectPath, "package.json");
   if (fs.existsSync(pkgPath)) {
-    const pkg = require(pkgPath);
-    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-    if (deps.next) return "nextjs";
-    if (deps.astro) return "astro";
-    if (deps.react || deps["react-dom"]) return "react";
-    if (deps.vue) return "vue";
-    if (deps.express) return "express";
-    if (deps.vite) return "vite";
-    return "node";
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+      if (deps.next) return "nextjs";
+      if (deps.astro) return "astro";
+      if (deps.react || deps["react-dom"]) return "react";
+      if (deps.vue) return "vue";
+      if (deps.express) return "express";
+      if (deps.vite) return "vite";
+      return "node";
+    } catch (e) {}
   }
   // Python check
   if (fs.existsSync(path.join(projectPath, "requirements.txt")) || fs.existsSync(path.join(projectPath, "manage.py"))) {
     return "python";
   }
+
+  // Node.js server check without package.json (e.g. HTML + server.js or app.js)
+  const nodeEntry = findNodeServerEntry(projectPath);
+  if (nodeEntry) {
+    try {
+      const entryContent = fs.readFileSync(path.join(projectPath, nodeEntry), "utf8");
+      if (entryContent.includes("express") || entryContent.includes("require('express')") || entryContent.includes('require("express")')) {
+        return "express";
+      }
+    } catch(e) {}
+    return "node";
+  }
+
   return "static";
 }
 
@@ -611,6 +718,22 @@ async function deployProject(projectId) {
         framework = await detectFramework(workingDir);
       }
     }
+
+    // Auto-upgrade static to node/express if a server entry script (server.js, app.js, etc.) is found
+    if (framework === "static") {
+      const serverEntry = findNodeServerEntry(workingDir);
+      if (serverEntry) {
+        framework = "node";
+        try {
+          const entryContent = fs.readFileSync(path.join(workingDir, serverEntry), "utf8");
+          if (entryContent.includes("express") || entryContent.includes("require('express')")) {
+            framework = "express";
+          }
+        } catch(e) {}
+        appendLog(projectId, `[Auto-Detect] Found Node server script '${serverEntry}'. Upgraded runtime from static to ${framework}.`, "info");
+      }
+    }
+
     updateProject(projectId, { framework });
     appendLog(projectId, `Detected framework: ${framework} in ${workingDir}`, "info");
 
@@ -634,6 +757,48 @@ async function deployProject(projectId) {
 
     // 4. Install & Build inside TEMP DIR
     if (["nextjs", "react", "vue", "vite", "express", "node", "astro"].includes(framework)) {
+      // Auto-setup package.json if framework is node or express and package.json is missing or lacks start script
+      if (["node", "express"].includes(framework)) {
+        const pkgPath = path.join(workingDir, "package.json");
+        const entryFile = findNodeServerEntry(workingDir) || "server.js";
+        
+        if (!fs.existsSync(pkgPath)) {
+          appendLog(projectId, `[Auto-Setup] No package.json found. Analyzing ${entryFile} to auto-generate package.json...`, "info");
+          let detectedDeps = {};
+          if (fs.existsSync(path.join(workingDir, entryFile))) {
+            try {
+              const entryCode = fs.readFileSync(path.join(workingDir, entryFile), "utf8");
+              detectedDeps = extractNodeDependencies(entryCode);
+            } catch(e) {}
+          }
+          if (framework === "express" && !detectedDeps["express"]) {
+            detectedDeps["express"] = "^4.19.2";
+          }
+          const generatedPkg = {
+            name: project.name ? project.name.toLowerCase().replace(/[^a-z0-9]/g, "-") : "app",
+            version: "1.0.0",
+            main: entryFile,
+            scripts: {
+              start: `node ${entryFile}`
+            },
+            dependencies: Object.keys(detectedDeps).length > 0 ? detectedDeps : { express: "^4.19.2" }
+          };
+          fs.writeFileSync(pkgPath, JSON.stringify(generatedPkg, null, 2), "utf8");
+          appendLog(projectId, `[Auto-Setup] Created package.json with entry '${entryFile}' and dependencies: ${Object.keys(generatedPkg.dependencies).join(", ")}`, "success");
+        } else {
+          try {
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            if (!pkg.scripts?.start && (!pkg.main || !fs.existsSync(path.join(workingDir, pkg.main)))) {
+              pkg.main = entryFile;
+              pkg.scripts = pkg.scripts || {};
+              pkg.scripts.start = `node ${entryFile}`;
+              fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2), "utf8");
+              appendLog(projectId, `[Auto-Setup] Added start script "node ${entryFile}" to package.json`, "info");
+            }
+          } catch(e) {}
+        }
+      }
+
       appendLog(projectId, `Installing dependencies...`, "info");
       
       // Ensure clean node_modules to avoid Turbopack/symlink caching bugs
@@ -909,14 +1074,30 @@ if (dynamicPort) {
       } else if (framework === "astro") {
         startCmd = `npm install serve && ./node_modules/.bin/serve -s dist -p ${port}`;
       } else if (framework === "node" || framework === "express") {
+        let entryFile = null;
         try {
-          const pkg = require(path.join(liveWorkingDir, "package.json"));
-          startCmd = pkg.scripts?.start ? "npm start" : `node ${pkg.main || "index.js"}`;
-        } catch(e) {
-          startCmd = "node index.js";
+          const pkg = JSON.parse(fs.readFileSync(path.join(liveWorkingDir, "package.json"), "utf8"));
+          if (pkg.scripts?.start) {
+            startCmd = "npm start";
+          } else if (pkg.main && fs.existsSync(path.join(liveWorkingDir, pkg.main))) {
+            entryFile = pkg.main;
+          }
+        } catch(e) {}
+
+        if (!startCmd) {
+          if (!entryFile) {
+            entryFile = findNodeServerEntry(liveWorkingDir) || "server.js";
+          }
+          startCmd = `node -r ./port-hijacker.cjs ${entryFile}`;
         }
       } else if (framework === "static") {
-        startCmd = `npx -y serve . -p ${port}`;
+        const serverFile = findNodeServerEntry(liveWorkingDir);
+        if (serverFile) {
+          appendLog(projectId, `[Auto-Detect] Found Node server script '${serverFile}' in static project. Starting with Node.js to enable backend APIs...`, "info");
+          startCmd = `node -r ./port-hijacker.cjs ${serverFile}`;
+        } else {
+          startCmd = `npx -y serve . -p ${port}`;
+        }
       } else if (framework === "python") {
         if (fs.existsSync(path.join(liveWorkingDir, "manage.py"))) {
           startCmd = `python manage.py runserver 0.0.0.0:${port}`;
@@ -1075,6 +1256,15 @@ process.on('SIGTERM', () => proc.kill('SIGTERM'));
     }
 
     // 6. Cloudflare Tunnel
+    if (!project.domains || !Array.isArray(project.domains) || project.domains.length === 0) {
+      const globalSettings = readGlobalSettings();
+      const baseDomain = globalSettings.defaultBaseDomain || "subhan.tech";
+      const autoDomain = generateAutoDomain(project.name || project.id, readProjects(), baseDomain);
+      project.domains = [autoDomain];
+      updateProject(projectId, { domains: project.domains });
+      appendLog(projectId, `[Auto-Domain] Automatically assigned domain: ${autoDomain}`, "success");
+    }
+
     if (project.domains && project.domains.length > 0) {
       appendLog(projectId, `Configuring Cloudflare Tunnels for ${project.domains.join(', ')}...`, "info");
       for (const domain of project.domains) {

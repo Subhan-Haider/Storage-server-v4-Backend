@@ -8185,7 +8185,18 @@ app.post("/api/deployments/projects", requireAuth, (req, res) => {
     ownerId: req.user?.uid || null
   };
   const project = deploymentEngine.createProject(projectData);
-  res.json({ success: true, project });
+
+  // Automatically trigger deployment immediately upon creation so it sits deployed
+  if (project && (project.repository || project.rawContent)) {
+    deploymentEngine.deployProject(project.id).then(() => {
+      sendSystemAlertEmail(`Deploy Succeeded: ${project.name}`, `Your project has successfully been built and deployed to production.`, "✅");
+    }).catch(e => {
+      sendSystemAlertEmail(`Deploy Failed: ${project.name}`, `Your project deployment failed with error:<br><br><code>${e.message}</code>`, "❌");
+      console.error(`[Auto-Deploy] Project ${project.name} (${project.id}) initial deployment failed:`, e.message);
+    });
+  }
+
+  res.json({ success: true, project: deploymentEngine.getProject(project.id) || project });
 });
 
 app.post("/api/deployments/projects/:id", requireAuth, requireProjectAccess, async (req, res) => {
