@@ -36,6 +36,7 @@ const passwordsEngine = require("./passwords_engine");
 const appsEngine = require("./apps_engine");
 const createLfsRouter = require("./lfs_server");
 const systemConfig = require("./system_config");
+const sleepWakeManager = require("./sleep_wake_manager");
 
 
 const app = express();
@@ -8416,6 +8417,59 @@ app.post("/api/deployments/stop/:id", requireAuth, requireProjectAccess, async (
   res.json({ success: true, message: "Project stopped" });
 });
 
+// Sleep & Wake routes (Auto-Sleep / Wake-on-Request RAM Saver)
+app.post("/api/deployments/sleep/:id", requireAuth, requireProjectAccess, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const project = deploymentEngine.getProject(id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    const updated = await sleepWakeManager.sleepProject(id, "Manual sleep from dashboard");
+    res.json({ success: true, message: "Project put to sleep (0 MB RAM)", project: updated });
+  } catch(e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.post("/api/deployments/wake/:id", requireAuth, requireProjectAccess, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const project = deploymentEngine.getProject(id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    const updated = await sleepWakeManager.wakeProject(id);
+    res.json({ success: true, message: "Project awakened and running", project: updated });
+  } catch(e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.get("/api/deployments/wake-status/:id", (req, res) => {
+  try {
+    const { id } = req.params;
+    const project = deploymentEngine.getProject(id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    const isAwake = project.status === "running";
+    res.json({ id, status: project.status, isAwake });
+  } catch(e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post("/api/deployments/auto-sleep/:id", requireAuth, requireProjectAccess, (req, res) => {
+  try {
+    const { id } = req.params;
+    const { autoSleep, autoSleepMinutes } = req.body;
+    const updates = {};
+    if (typeof autoSleep === "boolean") updates.autoSleep = autoSleep;
+    if (typeof autoSleepMinutes === "number" && autoSleepMinutes > 0) {
+      updates.autoSleepMinutes = Math.round(autoSleepMinutes);
+    }
+    const updated = deploymentEngine.updateProject(id, updates);
+    res.json({ success: true, project: updated });
+  } catch(e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
 app.post("/api/deployments/env/:id", requireAuth, requireProjectAccess, (req, res) => {
   const { id } = req.params;
   const project = deploymentEngine.updateProject(id, { env: req.body.env });
@@ -10112,6 +10166,9 @@ const server = app.listen(PORT, "0.0.0.0", () => {
   projectWatchdog.startProjectWatchdog();
   if (cloudflareManager && cloudflareManager.autoFixLocalhost) {
     cloudflareManager.autoFixLocalhost();
+  }
+  if (sleepWakeManager && sleepWakeManager.initSleepWakeManager) {
+    sleepWakeManager.initSleepWakeManager();
   }
 });
 

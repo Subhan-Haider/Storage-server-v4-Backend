@@ -190,6 +190,8 @@ function createProject(data) {
     buildCmd: data.buildCmd || "",
     startCmd: data.startCmd || "",
     rawContent: data.rawContent || "",
+    autoSleep: data.autoSleep !== undefined ? data.autoSleep : true,
+    autoSleepMinutes: data.autoSleepMinutes !== undefined ? Number(data.autoSleepMinutes) : 30,
     owner: data.owner || null,
     ownerId: data.ownerId || null
   };
@@ -988,17 +990,33 @@ async function deployProject(projectId) {
       appendLog(projectId, `Live port auto-fix warning: ${fixErr.message}`, "warn");
     }
 
-    // Always create universal Node.js port hijacker in live working dir
+    // Always create universal Node.js port hijacker in live working dir with idle traffic tracking
     const universalHijacker = `const net = require('net');
 const http = require('http');
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
 const dynamicPort = process.env.PORT ? parseInt(process.env.PORT, 10) : null;
+
+const trafficFile = path.join(__dirname, '.last_traffic');
+let lastTouch = 0;
+function touchTraffic() {
+  const now = Date.now();
+  if (now - lastTouch > 5000) {
+    lastTouch = now;
+    try { fs.writeFileSync(trafficFile, String(now)); } catch(e) {}
+  }
+}
 
 if (dynamicPort) {
   const patchListen = (proto, label) => {
     if (!proto || !proto.listen) return;
     const orig = proto.listen;
     proto.listen = function(...args) {
+      try {
+        this.on('request', touchTraffic);
+        this.on('connection', touchTraffic);
+      } catch(e) {}
       if (typeof args[0] === 'number' || (typeof args[0] === 'string' && !isNaN(args[0]))) {
         const reqPort = parseInt(args[0], 10);
         if (reqPort !== dynamicPort) {
