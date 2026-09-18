@@ -65,6 +65,42 @@ app.use(helmet({
 
 let dynamicOrigins = []; // Loaded later from db.json
 
+// Helper to reliably identify any localhost / local network origin
+function isLocalhostOrigin(origin) {
+  if (!origin) return true;
+  if (
+    origin === "null" ||
+    origin.startsWith("file://") ||
+    origin.startsWith("chrome-extension://") ||
+    origin.startsWith("moz-extension://")
+  ) {
+    return true;
+  }
+  try {
+    const url = new URL(origin);
+    const host = url.hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".local") ||
+      /^192\.168\.\d+\.\d+$/.test(host) ||
+      /^10\.\d+\.\d+\.\d+$/.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(host)
+    );
+  } catch (e) {
+    return (
+      origin.includes("localhost") ||
+      origin.includes("127.0.0.1") ||
+      origin.includes("0.0.0.0") ||
+      origin.includes("[::1]")
+    );
+  }
+}
+
 // Dynamic CORS configuration
 app.use(cors((req, callback) => {
   // Allow all origins for public form submissions and public app hosted/subscriber endpoints
@@ -72,28 +108,39 @@ app.use(cors((req, callback) => {
     return callback(null, {
       origin: true,
       credentials: true,
-      methods: ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "x-api-key", "Authorization", "x-mfa-token"]
+      methods: ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS", "HEAD"],
+      allowedHeaders: [
+        "Content-Type",
+        "x-api-key",
+        "Authorization",
+        "x-mfa-token",
+        "Accept",
+        "Origin",
+        "X-Requested-With",
+        "*"
+      ]
     });
   }
 
-  // Standard CORS for everything else
+  // Standard CORS for all other endpoints
   callback(null, {
     origin: function (origin, cb) {
       if (!origin) return cb(null, true); 
-      if (!dynamicOrigins || dynamicOrigins.length === 0) return cb(null, true); 
-      
-      // Always allow localhost, file://, and 'null' origins for local development/extensions
-      if (origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1") || origin === "null" || origin.startsWith("file://") || origin.startsWith("chrome-extension://")) {
+
+      // Always allow ALL localhost variants, any port, any protocol, local LAN IPs, and browser extensions
+      if (isLocalhostOrigin(origin)) {
         return cb(null, true);
       }
       
+      // If no custom allowedOrigins configured, permit all
+      if (!dynamicOrigins || dynamicOrigins.length === 0) return cb(null, true); 
+      
       // Always allow the backend's own domain and primary domains
       try {
-          const baseUrl = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
-          if (origin === baseUrl || origin.endsWith("lootops.me") || origin.endsWith("subhan.tech")) {
-              return cb(null, true);
-          }
+        const baseUrl = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
+        if (origin === baseUrl || origin.endsWith("lootops.me") || origin.endsWith("subhan.tech")) {
+          return cb(null, true);
+        }
       } catch(e) {}
       
       // Check against dynamicOrigins (ignoring trailing slashes)
@@ -105,11 +152,27 @@ app.use(cors((req, callback) => {
       }
       
       console.error('CORS Error: Origin not allowed:', origin, 'for path:', req.path);
-      cb(new Error('Not allowed by CORS'));
+      cb(null, false);
     },
     credentials: true,
-    methods: ["GET", "POST", "DELETE", "PUT", "PATCH"],
-    allowedHeaders: ["Content-Type", "x-api-key", "Authorization", "x-mfa-token"]
+    methods: ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS", "HEAD"],
+    allowedHeaders: [
+      "Content-Type",
+      "x-api-key",
+      "Authorization",
+      "x-mfa-token",
+      "Accept",
+      "Origin",
+      "X-Requested-With",
+      "Cache-Control",
+      "Pragma",
+      "Range",
+      "User-Agent",
+      "baggage",
+      "sentry-trace",
+      "*"
+    ],
+    exposedHeaders: ["Content-Range", "X-Content-Range", "Accept-Ranges", "Content-Length"]
   });
 }));
 
