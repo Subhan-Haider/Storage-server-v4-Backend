@@ -964,7 +964,11 @@ const requireAuth = async (req, res, next) => {
     }
 
     // Token version check (Global Logout)
-    if ((decoded.tokenVersion || 0) < (userRecord.tokenVersion || 0)) {
+    if (
+      typeof decoded.tokenVersion === "number" &&
+      typeof userRecord.tokenVersion === "number" &&
+      decoded.tokenVersion < userRecord.tokenVersion
+    ) {
       _tokenCache.delete(token);
       return res.status(401).json({ error: "Session expired due to security policy or password change." });
     }
