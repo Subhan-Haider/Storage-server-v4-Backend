@@ -5616,6 +5616,25 @@ function findUserRecord(dbUsers, identifier) {
   return { user: null, key: null };
 }
 
+function validatePasswordComplexity(pwd) {
+  if (!pwd || typeof pwd !== "string") {
+    return { valid: false, error: "Password is required." };
+  }
+  if (pwd.length < 8) {
+    return { valid: false, error: "Password must be at least 8 characters long." };
+  }
+  if (!/[A-Z]/.test(pwd)) {
+    return { valid: false, error: "Password must contain at least one uppercase letter." };
+  }
+  if (!/[0-9]/.test(pwd)) {
+    return { valid: false, error: "Password must contain at least one number." };
+  }
+  if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(pwd)) {
+    return { valid: false, error: "Password must contain at least one special character." };
+  }
+  return { valid: true };
+}
+
 // POST /auth/login — Sign in with email/username + password, returns idToken and profile
 app.post("/auth/login", async (req, res) => {
   const { email, password } = req.body;
@@ -5660,6 +5679,12 @@ app.post("/auth/login", async (req, res) => {
           email: user.email 
         });
       }
+    }
+
+    if (!user.passwordHash) {
+      return res.status(401).json({
+        error: "No password set for this account yet. Please use 'Forgot password' to set a new password."
+      });
     }
 
     const isValid = await bcrypt.compare(password, user.passwordHash || "");
@@ -5928,8 +5953,10 @@ app.get("/reset-password", (req, res) => {
 app.post("/auth/reset-password", async (req, res) => {
   const { token, newPassword } = req.body;
   if (!token || !newPassword) return res.status(400).json({ error: "Token and new password are required" });
-  if (newPassword.length < 8 || !/[A-Z]/.test(newPassword) || !/[0-9]/.test(newPassword) || !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(newPassword)) {
-    return res.status(400).json({ error: "Password must be at least 8 characters long, and contain at least one uppercase letter, one number, and one special character." });
+  
+  const complexity = validatePasswordComplexity(newPassword);
+  if (!complexity.valid) {
+    return res.status(400).json({ error: complexity.error });
   }
   
   try {
@@ -5951,6 +5978,8 @@ app.post("/auth/reset-password", async (req, res) => {
     
     dbData.users[targetUid].passwordHash = await bcrypt.hash(newPassword, 12);
     dbData.users[targetUid].tokenVersion = (dbData.users[targetUid].tokenVersion || 0) + 1; // Global Logout
+    dbData.users[targetUid].failedLogins = 0;
+    dbData.users[targetUid].lockedUntil = null;
     delete dbData.users[targetUid].resetToken;
     delete dbData.users[targetUid].resetTokenExpiry;
     
@@ -6110,8 +6139,9 @@ app.post("/auth/update-password", requireUserAuth, async (req, res) => {
   if (!currentPassword || !newPassword) {
     return res.status(400).json({ error: "Current and new passwords are required." });
   }
-  if (newPassword.length < 8 || !/[A-Z]/.test(newPassword) || !/[0-9]/.test(newPassword) || !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(newPassword)) {
-    return res.status(400).json({ error: "Password must be at least 8 characters long, and contain at least one uppercase letter, one number, and one special character." });
+  const complexity = validatePasswordComplexity(newPassword);
+  if (!complexity.valid) {
+    return res.status(400).json({ error: complexity.error });
   }
   try {
     const dbData = readDb();
@@ -6124,6 +6154,8 @@ app.post("/auth/update-password", requireUserAuth, async (req, res) => {
 
     user.passwordHash = await bcrypt.hash(newPassword, 12);
     user.tokenVersion = (user.tokenVersion || 0) + 1; // Global Logout
+    user.failedLogins = 0;
+    user.lockedUntil = null;
     writeDb(dbData);
     res.json({ success: true, message: "Password updated successfully." });
   } catch (err) {
