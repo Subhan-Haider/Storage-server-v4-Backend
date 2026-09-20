@@ -9305,6 +9305,14 @@ app.get("/api/cloudflare/routes", requireAuth, (req, res) => {
   }
 });
 
+app.get(["/api/cloudflare/cname", "/api/cloudflare/tunnel-cname"], requireAuth, (req, res) => {
+  try {
+    res.json({ success: true, cname: cloudflareManager.getTunnelCname() });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.post("/api/cloudflare/routes", requireAuth, async (req, res) => {
   const { hostname, port } = req.body;
   try {
