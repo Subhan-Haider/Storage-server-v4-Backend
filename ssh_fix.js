@@ -1,60 +1,55 @@
 const pty = require('node-pty');
+const fs = require('fs');
+const path = require('path');
 
-const PROJECT_ID = '981034d5-e0fd-4cf8-9365-5398ccebd003';
-const LIVE_DIR = `/var/www/storage/Websites/${PROJECT_ID}`;
-const PORT = 3000;
+const REMOTE_PATH = '/home/subhan/Storage-V6/backend/deployment_engine.js';
+const LOCAL_FILE = path.join(__dirname, 'deployment_engine.js');
 
-// This one-liner:
-// 1. Sets PORT=3000 in the .env file (preserving other vars)
-// 2. Updates the PORT in ecosystem.config.cjs so PM2 restarts always use it
-// 3. Restarts the PM2 process with the updated env
-// 4. Saves PM2 so it survives reboots
-const FIX_CMD = [
-  `cd ${LIVE_DIR}`,
-  // Update PORT in .env (add it if missing, replace if exists)
-  `grep -v '^PORT=' .env > .env.tmp 2>/dev/null || true`,
-  `echo 'PORT=${PORT}' >> .env.tmp`,
-  `echo 'SERVER_PORT=${PORT}' >> .env.tmp`,
-  `mv .env.tmp .env`,
-  // Patch the env block inside ecosystem.config.cjs
-  `node -e "
-    const fs = require('fs');
-    const f = 'ecosystem.config.cjs';
-    let src = fs.readFileSync(f, 'utf8');
-    // Parse and re-serialize with PORT injected
-    try {
-      const cfg = eval(src);
-      cfg.apps[0].env.PORT = ${PORT};
-      cfg.apps[0].env.SERVER_PORT = ${PORT};
-      const out = 'module.exports = ' + JSON.stringify(cfg, null, 2) + ';';
-      fs.writeFileSync(f, out);
-      console.log('ecosystem.config.cjs patched');
-    } catch(e) {
-      console.error('patch failed:', e.message);
-    }
-  "`,
-  `pm2 restart ${PROJECT_ID} --update-env`,
-  `pm2 save`,
-  `echo '=== DONE: port ${PORT} locked in ==='`,
-].join(' && ');
+// Read local file and base64-encode it to safely transfer over SSH
+const fileContent = fs.readFileSync(LOCAL_FILE);
+const b64 = fileContent.toString('base64');
+
+// Split into chunks to avoid command line length limits
+const CHUNK_SIZE = 4000;
+const chunks = [];
+for (let i = 0; i < b64.length; i += CHUNK_SIZE) {
+  chunks.push(b64.slice(i, i + CHUNK_SIZE));
+}
+
+console.log(`File size: ${fileContent.length} bytes, ${chunks.length} chunks to transfer`);
 
 const ptyProcess = pty.spawn('ssh.exe', ['subhan@10.0.0.31'], {
   name: 'xterm-color',
-  cols: 160,
+  cols: 220,
   rows: 30,
   cwd: process.env.USERPROFILE,
   env: process.env
 });
 
 let sentPassword = false;
-let sentCommand = false;
+let loggedIn = false;
+let chunkIndex = 0;
 let done = false;
 
-ptyProcess.on('data', function(data) {
-  process.stdout.write(data);
+function sendChunks() {
+  if (chunkIndex >= chunks.length) {
+    console.log('\n--- All chunks sent, decoding on server ---');
+    setTimeout(() => {
+      ptyProcess.write(`base64 -d /tmp/de_transfer.b64 > "${REMOTE_PATH}" && echo "=== TRANSFER_OK ===" || echo "=== TRANSFER_FAILED ==="\n`);
+    }, 500);
+    return;
+  }
+  const chunk = chunks[chunkIndex];
+  process.stdout.write(`\rSending chunk ${chunkIndex + 1}/${chunks.length}...`);
+  ptyProcess.write(`printf '%s' '${chunk}' >> /tmp/de_transfer.b64\n`);
+  chunkIndex++;
+  setTimeout(sendChunks, 50);
+}
 
-  if (data.includes('Are you sure you want to continue connecting')) {
-    ptyProcess.write('yes\n');
+ptyProcess.on('data', function(data) {
+  // Show important output only
+  if (data.includes('===') || (!loggedIn && !data.includes('printf'))) {
+    process.stdout.write(data);
   }
 
   if (data.toLowerCase().includes('password:') && !sentPassword) {
@@ -62,21 +57,39 @@ ptyProcess.on('data', function(data) {
     sentPassword = true;
   }
 
-  // Wait for shell prompt after login
-  if ((data.includes('$') || data.includes('#')) && sentPassword && !sentCommand) {
-    console.log('\n--- LOGGED IN, APPLYING PERMANENT PORT FIX ---');
-    ptyProcess.write(FIX_CMD + '\n');
-    sentCommand = true;
+  if ((data.includes('$') || data.includes('#')) && sentPassword && !loggedIn) {
+    loggedIn = true;
+    console.log('\n--- LOGGED IN, STARTING TRANSFER ---');
+    setTimeout(() => {
+      // Clear temp file first
+      ptyProcess.write(`printf '' > /tmp/de_transfer.b64\n`);
+      setTimeout(sendChunks, 300);
+    }, 500);
   }
 
-  // Detect command completion
-  if (sentCommand && data.includes('=== DONE:') && !done) {
+  if (data.includes('=== TRANSFER_OK ===') && !done) {
     done = true;
-    console.log('\n--- FIX APPLIED SUCCESSFULLY ---');
+    console.log('\n✅ File transferred successfully!');
+    console.log('Restarting the backend (zero-login-sync-server)...');
+    setTimeout(() => {
+      // Find and restart the PM2 process that runs deployment_engine
+      ptyProcess.write(`cd /home/subhan/Storage-V6 && pm2 restart zero-login-sync-server 2>/dev/null || pm2 restart server 2>/dev/null || pm2 list | head -5 && echo "=== RESTART_DONE ==="\n`);
+    }, 500);
+  }
+
+  if (data.includes('=== TRANSFER_FAILED ===') && !done) {
+    done = true;
+    console.error('\n❌ Transfer failed!');
+    ptyProcess.write('exit\n');
+    setTimeout(() => process.exit(1), 500);
+  }
+
+  if (data.includes('=== RESTART_DONE ===')) {
+    console.log('\n✅ Done! deployment_engine.js updated and server restarted.');
     setTimeout(() => {
       ptyProcess.write('exit\n');
       setTimeout(() => process.exit(0), 500);
-    }, 1000);
+    }, 500);
   }
 });
 
@@ -88,4 +101,4 @@ ptyProcess.on('exit', () => {
 setTimeout(() => {
   console.log('\nTimeout reached.');
   process.exit(1);
-}, 90000);
+}, 180000);
