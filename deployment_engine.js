@@ -1184,46 +1184,7 @@ process.on('SIGTERM', () => proc.kill('SIGTERM'));
         });
         if (isHealthy) break;
 
-        // If after 8 seconds not healthy on primary port, scan common fallback ports
-        if (Date.now() - startTime > 8000) {
-          const candidatePorts = [3000, 8080, 5000, 8000, 4000, 5173, 4173, 8001, 3001, 8888];
-          for (const cPort of candidatePorts) {
-            if (cPort === port) continue;
-            const responded = await new Promise((resProbe) => {
-              const probeReq = http.get(`http://localhost:${cPort}`, (r) => {
-                resProbe(true);
-              });
-              probeReq.on('error', () => resProbe(false));
-              probeReq.setTimeout(800, () => { probeReq.destroy(); resProbe(false); });
-            });
-            if (responded) {
-              appendLog(projectId, `[Auto-Fix Port] Detected app running on fallback port ${cPort}! Automatically adopting port ${cPort}...`, "warn");
-              port = cPort;
-              updateProject(projectId, { port: cPort });
 
-              // ── PERMANENT FIX ──────────────────────────────────────────────
-              // Persist the adopted port so every future PM2 restart (including
-              // after server reboots) uses the correct port, rather than letting
-              // the app fall back to 3000 and collide with other processes.
-              envVars.PORT = cPort;
-              envVars.SERVER_PORT = cPort;
-              const fixedEnvString = Object.entries(envVars).map(([k,v]) => `${k}=${v}`).join("\n");
-              fs.writeFileSync(path.join(liveWorkingDir, ".env"), fixedEnvString);
-
-              const fixedEcosystemCode = `module.exports = {\n  apps: [{\n    name: "${projectId}",\n    script: "pm2-runner.cjs",\n    cwd: "${liveWorkingDir.replace(/\\/g, '/')}",\n    env: ${JSON.stringify(envVars)}\n  }]\n};`;
-              fs.writeFileSync(path.join(liveWorkingDir, "ecosystem.config.cjs"), fixedEcosystemCode);
-
-              await executeCommand(`pm2 restart ${projectId} --update-env`, liveWorkingDir, projectId).catch(() => {});
-              await executeCommand(`pm2 save`, liveWorkingDir, projectId).catch(() => {});
-              appendLog(projectId, `[Auto-Fix Port] Port ${cPort} persisted to .env and ecosystem.config.cjs. PM2 restarted with correct env.`, "info");
-              // ───────────────────────────────────────────────────────────────
-
-              isHealthy = true;
-              break;
-            }
-          }
-          if (isHealthy) break;
-        }
 
         await new Promise(r => setTimeout(r, 2000));
       }
