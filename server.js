@@ -1242,12 +1242,13 @@ async function getAllFilesAsync(dirPath, db, arrayOfFiles = [], _thumbSet = null
         else if ([".pdf"].includes(ext)) type = "pdf";
         else if ([".html", ".htm"].includes(ext)) type = "html";
         else if ([".zip", ".tar", ".gz", ".rar", ".7z", ".tar.gz", ".tar.bz2"].includes(ext)) type = "archive";
-        else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix"].includes(ext)) type = "installer";
+        else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix", ".msixbundle", ".wgt", ".tpk", ".ipk", ".appimage", ".crx", ".xpi"].includes(ext)) type = "installer";
         else if ([
           ".txt", ".md", ".css", ".js", ".ts", ".jsx", ".tsx",
           ".py", ".json", ".xml", ".csv", ".yaml", ".yml", ".sh", ".bash",
           ".php", ".rb", ".java", ".c", ".cpp", ".h", ".cs", ".go", ".rs",
-          ".sql", ".graphql", ".env", ".toml", ".ini", ".cfg", ".log", ".spec"
+          ".sql", ".graphql", ".env", ".toml", ".ini", ".cfg", ".log", ".spec",
+          ".m3u", ".m3u8"
         ].includes(ext)) type = "code";
         // Dotfiles with no extension (e.g. .gitignore) — treat as code
         else if (!ext && file.startsWith(".")) type = "code";
@@ -1323,12 +1324,13 @@ const getAllFiles = (dirPath, db, arrayOfFiles = []) => {
       else if ([".pdf"].includes(ext)) type = "pdf";
       else if ([".html", ".htm"].includes(ext)) type = "html";
       else if ([".zip", ".tar", ".gz", ".rar", ".7z", ".tar.gz", ".tar.bz2"].includes(ext)) type = "archive";
-      else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix"].includes(ext)) type = "installer";
+      else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix", ".msixbundle", ".wgt", ".tpk", ".ipk", ".appimage", ".crx", ".xpi"].includes(ext)) type = "installer";
       else if ([
         ".txt", ".md", ".css", ".js", ".ts", ".jsx", ".tsx",
         ".py", ".json", ".xml", ".csv", ".yaml", ".yml", ".sh", ".bash",
         ".php", ".rb", ".java", ".c", ".cpp", ".h", ".cs", ".go", ".rs",
-        ".sql", ".graphql", ".env", ".toml", ".ini", ".cfg", ".log", ".spec"
+        ".sql", ".graphql", ".env", ".toml", ".ini", ".cfg", ".log", ".spec",
+        ".m3u", ".m3u8"
       ].includes(ext)) type = "code";
       // Dotfiles with no extension (e.g. .gitignore) — treat as code
       else if (!ext && file.startsWith(".")) type = "code";
@@ -1386,16 +1388,18 @@ const ALLOWED_EXTENSIONS = new Set([
   ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a",
   // Documents
   ".pdf", ".txt", ".md", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-  // Code
+  // Code & Playlists
   ".html", ".htm", ".css", ".js", ".ts", ".jsx", ".tsx",
   ".py", ".json", ".xml", ".csv", ".yaml", ".yml",
   ".sh", ".bash", ".php", ".rb", ".java", ".c", ".cpp",
   ".h", ".cs", ".go", ".rs", ".sql", ".graphql",
   ".env", ".toml", ".ini", ".cfg", ".log", ".spec",
+  ".m3u", ".m3u8",
   // Archives
   ".zip", ".tar", ".gz", ".rar", ".7z", ".tar.gz", ".tar.bz2",
-  // Installers / Packages
-  ".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix"
+  // Installers / Packages / Smart TV Apps
+  ".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix", ".msixbundle",
+  ".wgt", ".tpk", ".ipk", ".appimage", ".crx", ".xpi"
 ]);
 
 // Common dotfiles (no extension — the full filename IS the identifier)
@@ -1475,8 +1479,8 @@ app.post("/admin/rescan-files", requireAuth, async (req, res) => {
             else if ([".pdf"].includes(ext)) type = "pdf";
             else if ([".html",".htm"].includes(ext)) type = "html";
             else if ([".zip",".tar",".gz",".rar",".7z"].includes(ext)) type = "archive";
-            else if ([".apk",".aab",".exe",".msi",".dmg",".pkg",".deb",".rpm",".ipa",".appx"].includes(ext)) type = "installer";
-            else if ([".txt",".md",".css",".js",".ts",".jsx",".tsx",".py",".json",".xml",".csv",".yaml",".yml",".sh",".bash",".php",".rb",".java",".c",".cpp",".h",".cs",".go",".rs",".sql",".graphql",".env",".toml",".ini",".cfg",".log"].includes(ext)) type = "code";
+            else if ([".apk",".aab",".exe",".msi",".dmg",".pkg",".deb",".rpm",".ipa",".appx",".appxbundle",".msix",".msixbundle",".wgt",".tpk",".ipk",".appimage",".crx",".xpi"].includes(ext)) type = "installer";
+            else if ([".txt",".md",".css",".js",".ts",".jsx",".tsx",".py",".json",".xml",".csv",".yaml",".yml",".sh",".bash",".php",".rb",".java",".c",".cpp",".h",".cs",".go",".rs",".sql",".graphql",".env",".toml",".ini",".cfg",".log",".spec",".m3u",".m3u8"].includes(ext)) type = "code";
             else if (!ext && entry.startsWith(".")) type = "code";
 
             db.files[fileKey] = {
@@ -2228,8 +2232,8 @@ app.post("/upload", apiLimiter, requireUploadAuth, requirePermission("canUpload"
     else if ([".pdf"].includes(ext)) immediateType = "pdf";
     else if ([".html",".htm"].includes(ext)) immediateType = "html";
     else if ([".zip",".tar",".gz",".rar",".7z"].includes(ext)) immediateType = "archive";
-    else if ([".apk",".aab",".exe",".msi",".dmg",".pkg",".deb",".rpm",".ipa",".appx",".appxbundle",".msix"].includes(ext)) immediateType = "installer";
-    else if ([".txt",".md",".css",".js",".ts",".jsx",".tsx",".py",".json",".xml",".csv",".yaml",".yml",".sh",".bash",".php",".rb",".java",".c",".cpp",".h",".cs",".go",".rs",".sql",".graphql",".env",".toml",".ini",".cfg",".log",".spec"].includes(ext)) immediateType = "code";
+    else if ([".apk",".aab",".exe",".msi",".dmg",".pkg",".deb",".rpm",".ipa",".appx",".appxbundle",".msix",".msixbundle",".wgt",".tpk",".ipk",".appimage",".crx",".xpi"].includes(ext)) immediateType = "installer";
+    else if ([".txt",".md",".css",".js",".ts",".jsx",".tsx",".py",".json",".xml",".csv",".yaml",".yml",".sh",".bash",".php",".rb",".java",".c",".cpp",".h",".cs",".go",".rs",".sql",".graphql",".env",".toml",".ini",".cfg",".log",".spec",".m3u",".m3u8"].includes(ext)) immediateType = "code";
     const customBaseUrl = db.settings?.customBaseUrl || "";
     const immediateEntry = {
       name: finalFilename,
@@ -4728,7 +4732,7 @@ app.get("/admin/preview-meta/:folder/:name", requireAuth, (req, res) => {
   else if ([".mp3", ".wav", ".ogg", ".flac", ".aac"].includes(ext)) type = "audio";
   else if ([".pdf"].includes(ext)) type = "pdf";
   else if ([".zip", ".tar", ".gz", ".rar", ".7z", ".tar.gz", ".tar.bz2"].includes(ext)) type = "archive";
-  else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix"].includes(ext)) type = "installer";
+  else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix", ".msixbundle", ".wgt", ".tpk", ".ipk", ".appimage", ".crx", ".xpi"].includes(ext)) type = "installer";
   else type = "code";
 
   const thumbFilename = `${name}-thumb.webp`;
@@ -8084,6 +8088,18 @@ app.get("/api/deployments/metrics/:id", requireAuth, requireProjectAccess, (req,
   }
 });
 
+app.get("/api/deployments/tunnel-cname", requireAuth, (req, res) => {
+  res.json({ cname: cloudflareManager.getTunnelCname() });
+});
+
+app.get("/api/deployments/check-port", requireAuth, async (req, res) => {
+  const { port } = req.query;
+  if (!port) return res.status(400).json({ error: "Port is required" });
+  
+  const isFree = await deploymentEngine.checkPortAvailability(Number(port));
+  res.json({ success: true, free: isFree, port: Number(port) });
+});
+
 app.get("/api/deployments/:id", requireAuth, requireProjectAccess, (req, res) => {
   const project = deploymentEngine.getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "Project not found" });
@@ -8233,17 +8249,6 @@ app.post("/api/deployments/commit/:id", requireAuth, requireProjectAccess, async
   }
 });
 
-app.get("/api/deployments/tunnel-cname", requireAuth, (req, res) => {
-  res.json({ cname: cloudflareManager.getTunnelCname() });
-});
-
-app.get("/api/deployments/check-port", requireAuth, async (req, res) => {
-  const { port } = req.query;
-  if (!port) return res.status(400).json({ error: "Port is required" });
-  
-  const isFree = await deploymentEngine.checkPortAvailability(Number(port));
-  res.json({ success: true, free: isFree, port: Number(port) });
-});
 
 app.post("/api/deployments/projects", requireAuth, (req, res) => {
   // Sanitize domains if provided
@@ -8365,9 +8370,12 @@ app.post("/api/deployments/projects/:id", requireAuth, requireProjectAccess, asy
     }
   }
 
-  // Add/Re-route new domains to Cloudflare instantly if running
+  // Add/Re-route domains to Cloudflare instantly if running
   if (project.status === 'running' && project.port) {
-    for (const domain of addedDomains) {
+    const portChanged = oldProject?.port !== project.port;
+    const domainsToUpdate = portChanged ? newDomains : addedDomains;
+    
+    for (const domain of domainsToUpdate) {
       try {
         await cloudflareManager.deleteRoute(domain).catch(() => {});
         await cloudflareManager.addRoute(domain, project.port);
@@ -9982,7 +9990,7 @@ app.post("/api/vault/move-out", requireAuth, (req, res) => {
   else if ([".pdf"].includes(ext)) type = "pdf";
   else if ([".html", ".htm"].includes(ext)) type = "html";
   else if ([".zip", ".rar", ".7z", ".tar", ".gz"].includes(ext)) type = "archive";
-  else if ([".exe", ".apk", ".msi", ".dmg"].includes(ext)) type = "installer";
+  else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix", ".msixbundle", ".wgt", ".tpk", ".ipk", ".appimage"].includes(ext)) type = "installer";
   else if ([".txt", ".md", ".json", ".csv", ".xml"].includes(ext)) type = "code";
 
   const db = readDb();
@@ -10068,7 +10076,7 @@ app.post("/api/vault/bulk-move-out", requireAuth, (req, res) => {
         else if ([".pdf"].includes(ext)) type = "pdf";
         else if ([".html", ".htm"].includes(ext)) type = "html";
         else if ([".zip", ".rar", ".7z", ".tar", ".gz"].includes(ext)) type = "archive";
-        else if ([".exe", ".apk", ".msi", ".dmg"].includes(ext)) type = "installer";
+        else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix", ".msixbundle", ".wgt", ".tpk", ".ipk", ".appimage"].includes(ext)) type = "installer";
         else if ([".txt", ".md", ".json", ".csv", ".xml"].includes(ext)) type = "code";
 
         const thumbFilename = `${name}-thumb.webp`;
@@ -10209,7 +10217,7 @@ app.get("/api/vault/files", requireAuth, (req, res) => {
     else if ([".pdf"].includes(ext)) type = "pdf";
     else if ([".html", ".htm"].includes(ext)) type = "html";
     else if ([".zip", ".rar", ".7z", ".tar", ".gz"].includes(ext)) type = "archive";
-    else if ([".exe", ".apk", ".msi", ".dmg"].includes(ext)) type = "installer";
+    else if ([".apk", ".aab", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".ipa", ".appx", ".appxbundle", ".msix", ".msixbundle", ".wgt", ".tpk", ".ipk", ".appimage"].includes(ext)) type = "installer";
     else if ([".txt", ".md", ".json", ".csv", ".xml"].includes(ext)) type = "code";
     
     const thumbFilename = `${file}-thumb.webp`;
