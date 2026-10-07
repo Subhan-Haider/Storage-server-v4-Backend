@@ -20,8 +20,18 @@ const qrcode = require("qrcode");
 const os = require("os");
 const osUtils = require("os-utils");
 const cron = require("node-cron");
-const envPath = fs.existsSync(path.join(__dirname, ".env.local")) ? path.join(__dirname, ".env.local") : path.join(__dirname, "..", ".env.local");
-require("dotenv").config({ path: envPath });
+const envCandidates = [
+  path.join(__dirname, ".env.local"),
+  path.join(__dirname, ".env"),
+  path.join(__dirname, "..", ".env.local"),
+  path.join(__dirname, "..", ".env")
+];
+const foundEnv = envCandidates.find(p => fs.existsSync(p));
+if (foundEnv) {
+  require("dotenv").config({ path: foundEnv });
+} else {
+  require("dotenv").config();
+}
 const watchdog = require("./watchdog");
 const projectWatchdog = require("./project_watchdog");
 const exiftool = require("node-exiftool");
@@ -6923,21 +6933,30 @@ const requireDeploymentAdmin = (req, res, next) => {
 };
 
 
-app.get("/api/deployments/uptime/:id", requireAuth, requireProjectAccess, (req, res) => {
+app.get("/api/deployments/uptime/:id", requireAuth, requireProjectAccess, async (req, res) => {
   const { id } = req.params;
-  const uptimePath = path.join(UPLOAD_PATH, "deployments", id, "uptime.json");
-  if (!fs.existsSync(uptimePath)) return res.json({ history: [] });
-  try {
-    const data = JSON.parse(fs.readFileSync(uptimePath, 'utf8'));
-    res.json({ history: data });
-  } catch(e) {
-    res.json({ history: [] });
+  let history = projectWatchdog.readUptime(id);
+  if ((!history || history.length === 0 || req.query.check === "true") && req.project && req.project.status === "running") {
+    try {
+      const pingRes = await projectWatchdog.pingAndRecord(id);
+      if (pingRes && pingRes.history) {
+        history = pingRes.history;
+      }
+    } catch (e) {
+      console.error(`[Project Watchdog] Manual ping failed for ${id}:`, e);
+    }
   }
+  res.json({ history: history || [] });
 });
 
 app.get("/analytics/script.js", (req, res) => {
   const projectId = req.query.projectId || "";
   res.type('.js');
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let fallbackUrl = (process.env.STORAGE_SERVER_URL || process.env.NEXT_PUBLIC_API_URL || 'https://server.lootops.me').replace(/\/+$/, '');
+  if (fallbackUrl.includes('localhost') || fallbackUrl.includes('127.0.0.1')) {
+    fallbackUrl = 'https://server.lootops.me';
+  }
   res.send(`
     (function() {
       if (typeof window === 'undefined') return;
@@ -6952,7 +6971,23 @@ app.get("/analytics/script.js", (req, res) => {
           sh: window.screen ? window.screen.height : window.innerHeight,
           load: loadTime
         };
-        var endpoint = '${process.env.NEXT_PUBLIC_API_URL || process.env.STORAGE_SERVER_URL || 'http://localhost:5000'}/api/analytics/track?projectId=' + '${projectId}';
+        var scriptSrc = (document.currentScript && document.currentScript.src) ? document.currentScript.src : '';
+        var base = '';
+        try {
+          if (scriptSrc) {
+            base = (new URL(scriptSrc)).origin;
+          }
+        } catch(e) {}
+        if (!base) {
+          base = '${fallbackUrl}';
+        }
+        var endpoint = base + '/api/analytics/track?projectId=' + encodeURIComponent('${projectId}');
+        try {
+          if (navigator.sendBeacon) {
+            var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+            if (navigator.sendBeacon(endpoint, blob)) return;
+          }
+        } catch(e) {}
         fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -6972,12 +7007,24 @@ app.get("/analytics/script.js", (req, res) => {
   `);
 });
 
+app.options("/api/analytics/track", (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.sendStatus(204);
+});
+
 app.post("/api/analytics/track", (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
   const projectId = req.query.projectId;
   if (!projectId) return res.status(400).send("No project ID");
   
   const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
-  analyticsEngine.recordPageView(projectId, req.body, ip);
+  let body = req.body;
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body); } catch(e) { body = {}; }
+  }
+  analyticsEngine.recordPageView(projectId, body || {}, ip);
   res.json({ success: true });
 });
 
@@ -8359,18 +8406,140 @@ app.post("/api/deployments/file/:id", requireAuth, requireProjectAccess, (req, r
   if (!filePath || content === undefined) return res.status(400).json({ error: "Path and content required" });
 
   const projectDir = path.join(deploymentEngine.APPS_DIR, req.params.id);
-  const targetPath = path.join(projectDir, filePath.replace(/^\//, ''));
+  const targetPath = path.resolve(projectDir, filePath.replace(/^[\/\\]+/, ''));
 
   if (!targetPath.startsWith(projectDir)) return res.status(403).json({ error: "Access denied" });
   
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.writeFileSync(targetPath, content, "utf8");
 
   const project = deploymentEngine.getProject(req.params.id);
-  if (project && project.repository === "raw" && filePath.replace(/^\//, '') === "index.html") {
+  if (project && project.repository === "raw" && filePath.replace(/^[\/\\]+/, '') === "index.html") {
     deploymentEngine.updateProject(req.params.id, { rawContent: content });
   }
 
   res.json({ success: true });
+});
+
+// Create new file
+app.post("/api/deployments/create-file/:id", requireAuth, requireProjectAccess, (req, res) => {
+  const filePath = req.body.path;
+  const content = req.body.content !== undefined ? req.body.content : "";
+  if (!filePath) return res.status(400).json({ error: "File path required" });
+
+  const projectDir = path.join(deploymentEngine.APPS_DIR, req.params.id);
+  const cleanPath = filePath.replace(/^[\/\\]+/, '');
+  const targetPath = path.resolve(projectDir, cleanPath);
+
+  if (!targetPath.startsWith(projectDir)) return res.status(403).json({ error: "Access denied" });
+  if (fs.existsSync(targetPath)) return res.status(400).json({ error: "File already exists at this path" });
+
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, content, "utf8");
+    res.json({ success: true, path: cleanPath.replace(/\\/g, '/') });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Create new folder
+app.post("/api/deployments/create-folder/:id", requireAuth, requireProjectAccess, (req, res) => {
+  const folderPath = req.body.path;
+  if (!folderPath) return res.status(400).json({ error: "Folder path required" });
+
+  const projectDir = path.join(deploymentEngine.APPS_DIR, req.params.id);
+  const cleanPath = folderPath.replace(/^[\/\\]+/, '');
+  const targetPath = path.resolve(projectDir, cleanPath);
+
+  if (!targetPath.startsWith(projectDir)) return res.status(403).json({ error: "Access denied" });
+  if (fs.existsSync(targetPath)) return res.status(400).json({ error: "Folder or file already exists at this path" });
+
+  try {
+    fs.mkdirSync(targetPath, { recursive: true });
+    res.json({ success: true, path: cleanPath.replace(/\\/g, '/') });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete file or folder
+app.post("/api/deployments/delete-path/:id", requireAuth, requireProjectAccess, (req, res) => {
+  const itemPath = req.body.path || req.query.path;
+  if (!itemPath) return res.status(400).json({ error: "Path required" });
+
+  const projectDir = path.join(deploymentEngine.APPS_DIR, req.params.id);
+  const cleanPath = itemPath.replace(/^[\/\\]+/, '');
+  const targetPath = path.resolve(projectDir, cleanPath);
+
+  if (!targetPath.startsWith(projectDir) || targetPath === projectDir) {
+    return res.status(403).json({ error: "Cannot delete project root" });
+  }
+  if (!fs.existsSync(targetPath)) {
+    return res.status(404).json({ error: "Item not found" });
+  }
+
+  try {
+    fs.rmSync(targetPath, { recursive: true, force: true });
+    res.json({ success: true, message: "Deleted successfully" });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Rename file or folder
+app.post("/api/deployments/rename-path/:id", requireAuth, requireProjectAccess, (req, res) => {
+  const { oldPath, newPath } = req.body;
+  if (!oldPath || !newPath) return res.status(400).json({ error: "oldPath and newPath required" });
+
+  const projectDir = path.join(deploymentEngine.APPS_DIR, req.params.id);
+  const cleanOld = oldPath.replace(/^[\/\\]+/, '');
+  const cleanNew = newPath.replace(/^[\/\\]+/, '');
+
+  const oldTargetPath = path.resolve(projectDir, cleanOld);
+  const newTargetPath = path.resolve(projectDir, cleanNew);
+
+  if (!oldTargetPath.startsWith(projectDir) || oldTargetPath === projectDir ||
+      !newTargetPath.startsWith(projectDir) || newTargetPath === projectDir) {
+    return res.status(403).json({ error: "Access denied" });
+  }
+  if (!fs.existsSync(oldTargetPath)) {
+    return res.status(404).json({ error: "Original file/folder not found" });
+  }
+  if (fs.existsSync(newTargetPath)) {
+    return res.status(400).json({ error: "Destination already exists" });
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(newTargetPath), { recursive: true });
+    fs.renameSync(oldTargetPath, newTargetPath);
+    res.json({ success: true, path: cleanNew.replace(/\\/g, '/') });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const uploadDeployIDE = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
+
+// Upload file directly into project folder
+app.post("/api/deployments/upload-file/:id", requireAuth, requireProjectAccess, uploadDeployIDE.single("file"), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+  const folderPath = (req.body.folder || "").replace(/^[\/\\]+/, '');
+  const fileName = req.file.originalname;
+
+  const projectDir = path.join(deploymentEngine.APPS_DIR, req.params.id);
+  const targetDir = path.resolve(projectDir, folderPath);
+  const targetPath = path.resolve(targetDir, fileName);
+
+  if (!targetPath.startsWith(projectDir)) return res.status(403).json({ error: "Access denied" });
+
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(targetPath, req.file.buffer);
+    res.json({ success: true, path: path.relative(projectDir, targetPath).replace(/\\/g, '/') });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post("/api/deployments/commit/:id", requireAuth, requireProjectAccess, async (req, res) => {

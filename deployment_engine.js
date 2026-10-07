@@ -1007,7 +1007,7 @@ async function deployProject(projectId) {
         path.join(workingDir, "build", "index.html")
       ];
       
-      const storageUrl = process.env.NEXT_PUBLIC_API_URL || process.env.STORAGE_SERVER_URL || 'http://localhost:5000';
+      const storageUrl = (process.env.STORAGE_SERVER_URL || process.env.NEXT_PUBLIC_API_URL || 'https://server.lootops.me').replace(/\/+$/, '');
       const scriptTag = `\n    <script src="${storageUrl}/analytics/script.js?projectId=${projectId}" defer></script>\n`;
       
       let injected = false;
@@ -2427,6 +2427,7 @@ if __name__ == "__main__":
 
 module.exports = {
   readProjects,
+  getProjects: readProjects,
   writeProjects,
   getProject,
   createProject,
