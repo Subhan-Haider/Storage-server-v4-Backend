@@ -5,8 +5,8 @@ const os = require('os');
 const http = require('http');
 
 const isWindows = os.platform() === 'win32';
-const UPLOAD_PATH = process.env.UPLOAD_PATH || "/var/www/storage/uploads";
-const DEPLOYMENTS_DIR = process.env.DEPLOYMENTS_DIR || (isWindows ? path.join(UPLOAD_PATH, "Websites") : "/var/www/storage/Websites");
+const UPLOAD_PATH = process.env.UPLOAD_PATH || (process.platform === 'win32' ? require('path').join(__dirname, '../uploads') : "/var/www/storage/uploads");
+const DEPLOYMENTS_DIR = process.env.DEPLOYMENTS_DIR || (process.platform === 'win32' ? require('path').join(UPLOAD_PATH, "Websites") : "/var/www/storage/Websites");
 const ANALYTICS_DIR = path.join(DEPLOYMENTS_DIR, "analytics");
 
 if (!fs.existsSync(ANALYTICS_DIR)) {

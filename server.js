@@ -138,7 +138,7 @@ app.use(cors((req, callback) => {
       // Always allow the backend's own domain and primary domains
       try {
         const baseUrl = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
-        if (origin === baseUrl || origin.endsWith("lootops.me") || origin.endsWith("subhan.tech")) {
+        if (origin === baseUrl || origin.endsWith("lootops.me") || origin.endsWith("subhanh.com") || origin.endsWith("subhan.tech")) {
           return cb(null, true);
         }
       } catch(e) {}
@@ -183,7 +183,7 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 // CONFIG
 // =====================
 const PORT = process.env.PORT || 5000;
-const UPLOAD_PATH = process.env.UPLOAD_PATH || "/var/www/storage/uploads";
+const UPLOAD_PATH = process.env.UPLOAD_PATH || (process.platform === 'win32' ? require('path').join(__dirname, '../uploads') : "/var/www/storage/uploads");
 const BASE_URL = process.env.SERVER_BASE_URL || "https://storage.lootops.me";
 let API_KEY = process.env.API_KEY || "sh202620252009sh";
 if (API_KEY === "sh202620252009sh") {
@@ -351,7 +351,7 @@ app.use((req, res, next) => {
     host = host.split(':')[0];
   } if (!host) return next();
   
-  if (req.path.startsWith('/api/') || req.path.startsWith('/_next/') || req.path === '/favicon.ico') {
+  if (req.path.startsWith('/api/') || req.path.startsWith('/_next/')) {
     return next();
   }
 
@@ -363,6 +363,18 @@ app.use((req, res, next) => {
   );
 
   if (matchedApp) {
+    // Immediate handler for browser tab favicons / app icons (Server Logo default)
+    if (
+      req.path === '/favicon.ico' || 
+      req.path === '/favicon.svg' || 
+      req.path === '/favicon.png' || 
+      req.path === '/logo.png' || 
+      req.path === '/apple-touch-icon.png' ||
+      req.path === '/apple-touch-icon-precomposed.png'
+    ) {
+      return appsEngine.serveAppFavicon(matchedApp, req, res);
+    }
+
     const pages = appsEngine.getAppPages(matchedApp.id) || [];
 
     // Case 1: No pages hosted yet -> Render stunning "Coming Soon" page
@@ -378,6 +390,11 @@ app.use((req, res, next) => {
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <title>${matchedApp.name || 'App'} — Coming Soon</title>
+          <link rel="icon" type="image/png" href="/logo.png">
+          <link rel="icon" type="image/png" href="/favicon.png">
+          <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+          <link rel="shortcut icon" href="/favicon.ico">
+          <link rel="apple-touch-icon" href="/logo.png">
           <link rel="preconnect" href="https://fonts.googleapis.com">
           <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
           <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -667,26 +684,48 @@ app.use((req, res, next) => {
       `);
     }
 
-    // Case 2: Exactly 1 page exists -> automatically serve that page!
-    // Case 3: Multiple pages -> search for matching path, or if at root '/' serve index or the first page
-    let targetPage = pages.find(p => p.path === req.path || p.path === req.path.replace(/\/$/, ""));
+    // Robust path normalization (handles with or without leading slash, trailing slash, casing)
+    const norm = (p) => {
+      if (!p) return '/';
+      let clean = p.trim().replace(/\/+$/, '');
+      if (!clean.startsWith('/')) clean = '/' + clean;
+      return clean.toLowerCase();
+    };
+
+    const reqNorm = norm(req.path);
+    let targetPage = pages.find(p => norm(p.path) === reqNorm);
     
     if (!targetPage) {
       if (pages.length === 1) {
         // Automatically send back/render that 1 page!
         targetPage = pages[0];
-      } else if (req.path === '/' || req.path === '') {
-        targetPage = pages.find(p => p.path === '/index' || p.path === '/index.html' || p.path === '/') || pages[0];
+      } else if (reqNorm === '/' || reqNorm === '') {
+        targetPage = pages.find(p => {
+          const np = norm(p.path);
+          return np === '/index' || np === '/index.html' || np === '/home' || np === '/';
+        }) || pages[0];
       }
     }
 
     if (targetPage) {
       const type = (targetPage.type || '').toLowerCase();
       if (type === 'html') {
-        res.setHeader('Content-Type', 'text/html');
-        return res.send(targetPage.content);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        let html = targetPage.content || '';
+        // Automatically inject app favicon if missing from HTML
+        if (!html.includes('rel="icon"') && !html.includes("rel='icon'") && !html.includes('rel="shortcut icon"')) {
+          const faviconTags = `\n    <!-- Auto-Injected App & Room Favicon (Server Logo) -->\n    <link rel="icon" type="image/png" href="/logo.png">\n    <link rel="icon" type="image/png" href="/favicon.png">\n    <link rel="icon" type="image/svg+xml" href="/favicon.svg">\n    <link rel="shortcut icon" href="/favicon.ico">\n    <link rel="apple-touch-icon" href="/logo.png">\n`;
+          if (/<head[^>]*>/i.test(html)) {
+            html = html.replace(/(<head[^>]*>)/i, `$1${faviconTags}`);
+          } else if (/<html[^>]*>/i.test(html)) {
+            html = html.replace(/(<html[^>]*>)/i, `$1\n<head>${faviconTags}</head>`);
+          } else {
+            html = `<head>${faviconTags}</head>\n` + html;
+          }
+        }
+        return res.send(html);
       } else if (type === 'markdown') {
-        res.setHeader('Content-Type', 'text/html');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
         const { marked } = require('marked');
         const htmlContent = marked.parse(targetPage.content || '');
         return res.send(`
@@ -695,7 +734,12 @@ app.use((req, res, next) => {
           <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>${matchedApp.name || 'App'}</title>
+            <title>${targetPage.name || matchedApp.name || 'App'}</title>
+            <link rel="icon" type="image/png" href="/logo.png">
+            <link rel="icon" type="image/png" href="/favicon.png">
+            <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+            <link rel="shortcut icon" href="/favicon.ico">
+            <link rel="apple-touch-icon" href="/logo.png">
             <style>
               body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; padding: 2rem; max-width: 800px; margin: 0 auto; color: #333; }
               h1, h2, h3, h4, h5, h6 { margin-top: 1.5em; margin-bottom: 0.5em; }
@@ -710,8 +754,11 @@ app.use((req, res, next) => {
           </body>
           </html>
         `);
+      } else if (type === 'txt' || type === 'text') {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        return res.send(targetPage.content);
       } else {
-        res.setHeader('Content-Type', 'text/plain');
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         return res.send(targetPage.content);
       }
     }
@@ -723,6 +770,8 @@ app.use((req, res, next) => {
       <head>
         <meta charset="utf-8">
         <title>404 — Page Not Found</title>
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+        <link rel="alternate icon" href="/favicon.ico">
         <style>
           body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px; }
           .card { background: #1e293b; padding: 40px; border-radius: 24px; max-width: 480px; width: 100%; border: 1px solid #334155; }
@@ -811,9 +860,9 @@ function _applyDbDefaults(data) {
     data.settings.emailNotificationsEnabled = data.settings.notificationsEnabled;
     delete data.settings.notificationsEnabled;
   }
-  if (!data.settings) data.settings = { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhan.tech"], notificationEmails: ["support@subhan.tech"], emailNotificationsEnabled: true, discordNotificationsEnabled: true, customBaseUrl: "" };
-  if (!data.settings.allowedEmails) data.settings.allowedEmails = ["setupg98@gmail.com", "support@subhan.tech"];
-  if (!data.settings.notificationEmails) data.settings.notificationEmails = ["support@subhan.tech"];
+  if (!data.settings) data.settings = { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhanh.com", "support@subhan.tech"], notificationEmails: ["support@subhanh.com", "support@subhan.tech"], emailNotificationsEnabled: true, discordNotificationsEnabled: true, customBaseUrl: "" };
+  if (!data.settings.allowedEmails) data.settings.allowedEmails = ["setupg98@gmail.com", "support@subhanh.com", "support@subhan.tech"];
+  if (!data.settings.notificationEmails) data.settings.notificationEmails = ["support@subhanh.com", "support@subhan.tech"];
   if (data.settings.emailNotificationsEnabled === undefined) data.settings.emailNotificationsEnabled = true;
   if (data.settings.discordNotificationsEnabled === undefined) data.settings.discordNotificationsEnabled = true;
   if (data.settings.customBaseUrl === undefined) data.settings.customBaseUrl = "";
@@ -838,7 +887,7 @@ function _applyDbDefaults(data) {
 function readDb() {
   if (_dbCache) return _dbCache; // Serve from RAM — no disk I/O
   const defaultDb = {
-    files: {}, logs: [], shares: {}, users: {}, security: {}, invites: {}, folders: {}, trash: {}, vaults: {}, webhookUrl: "", mfaCodes: {}, analytics: { totalUploads: 0, totalDownloads: 0, dailyStats: {} }, settings: { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhan.tech"], notificationEmails: ["support@subhan.tech"], notificationsEnabled: true, customBaseUrl: "" }
+    files: {}, logs: [], shares: {}, users: {}, security: {}, invites: {}, folders: {}, trash: {}, vaults: {}, webhookUrl: "", mfaCodes: {}, analytics: { totalUploads: 0, totalDownloads: 0, dailyStats: {} }, settings: { allowedOrigins: [], allowedEmails: ["setupg98@gmail.com", "support@subhanh.com", "support@subhan.tech"], notificationEmails: ["support@subhanh.com", "support@subhan.tech"], notificationsEnabled: true, customBaseUrl: "" }
   };
   if (!fs.existsSync(DB_PATH)) {
     _dbCache = defaultDb;
@@ -976,6 +1025,7 @@ const requireAuth = async (req, res, next) => {
     req.userRole = userRecord.role;
     req.user = decoded;
     req.user.role = userRecord.role;
+    req.user.permissions = userRecord.permissions || {};
 
     // --- 2FA ENFORCEMENT ---
     // Fix #2: Reuse dbData from above instead of calling readDb() again
@@ -1539,7 +1589,10 @@ app.get(/^\/file-serve\/(.*)/, async (req, res) => {
   const isPrivate = fileMeta.isPublic === false;
 
   if (isPrivate) {
-    const token = req.query.token;
+    const bearer = req.headers["authorization"]?.startsWith("Bearer ")
+      ? req.headers["authorization"].split(" ")[1]
+      : null;
+    const token = req.query.token || req.cookies?.token || bearer;
     if (!token) {
       return res.status(401).json({ error: "Unauthorized: Private file" });
     }
@@ -1549,6 +1602,9 @@ app.get(/^\/file-serve\/(.*)/, async (req, res) => {
       return res.status(401).json({ error: "Unauthorized: Invalid token" });
     }
   }
+
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.removeHeader("X-Frame-Options");
 
   // Serve file with Range support (required for video/audio streaming)
   const stat = fs.statSync(filePath);
@@ -1645,7 +1701,10 @@ app.get(/^\/file-download\/(.*)/, async (req, res) => {
   const isPrivate = fileMeta.isPublic === false;
 
   if (isPrivate) {
-    const token = req.query.token;
+    const bearer = req.headers["authorization"]?.startsWith("Bearer ")
+      ? req.headers["authorization"].split(" ")[1]
+      : null;
+    const token = req.query.token || req.cookies?.token || bearer;
     if (!token) {
       return res.status(401).json({ error: "Unauthorized: Private file" });
     }
@@ -1951,7 +2010,11 @@ app.post("/api/auth/logout", (req, res) => {
 
 // 1. GET ALL FILES
 app.get("/admin/files", requireAuth, (req, res) => {
-  if (req.user.role === "super_admin" || req.user.role === "admin") {
+  const isAdmin = req.user.role === "super_admin" || req.user.role === "admin";
+  if (!isAdmin && req.user.permissions && req.user.permissions.canAccessFiles === false) {
+    return res.status(403).json({ error: "Access denied: Files access has been disabled for your account.", blocked: true });
+  }
+  if (isAdmin) {
     res.json(fileCache);
   } else {
     res.json(fileCache.filter(f => f.owner === req.user.email));
@@ -1983,7 +2046,7 @@ app.get("/admin/stats", requireAuth, (req, res) => {
     try {
       const items = fs.readdirSync(UPLOAD_PATH);
       items.forEach(item => {
-        if (item === "_thumbnails" || item === "_trash" || item === "_vault" || item === "db.json") return;
+        if (item === "_thumbnails" || item === "_trash" || item === "_vault" || item === "db.json" || item === "deployments" || item === "node_modules" || item.startsWith(".") || item.startsWith("_")) return;
         const fullPath = path.join(UPLOAD_PATH, item);
         try {
           if (fs.statSync(fullPath).isDirectory()) {
@@ -2049,7 +2112,7 @@ app.post("/admin/generate-thumbnails", requireAuth, async (req, res) => {
   async function scanDir(dir) {
     const items = await fsPromises.readdir(dir).catch(() => []);
     for (const item of items) {
-      if (item === "_thumbnails" || item === "_trash" || item === "_vault" || item === "db.json") continue;
+      if (item === "_thumbnails" || item === "_trash" || item === "_vault" || item === "db.json" || item === "deployments" || item === "node_modules" || item.startsWith(".") || item.startsWith("_")) continue;
       const fullPath = path.join(dir, item);
       const stat = await fsPromises.stat(fullPath).catch(() => null);
       if (!stat) continue;
@@ -4623,6 +4686,10 @@ app.get("/admin/folder/:folder", requireAuth, (req, res) => {
 // 40. FOLDER TREE (hierarchical folder structure with counts)
 app.get("/admin/folder-tree", requireAuth, (req, res) => {
   try {
+    const isAdmin = req.user.role === "super_admin" || req.user.role === "admin";
+    if (!isAdmin && req.user.permissions && req.user.permissions.canAccessFolders === false) {
+      return res.status(403).json({ error: "Access denied: Folders access has been disabled for your account.", blocked: true });
+    }
     const db = readDb();
     const files = (req.user.role === "super_admin" || req.user.role === "admin")
       ? fileCache
@@ -4656,7 +4723,7 @@ app.get("/admin/folder-tree", requireAuth, (req, res) => {
       if (!fs.existsSync(dirPath)) return;
       const entries = fs.readdirSync(dirPath, { withFileTypes: true });
       entries.forEach((entry) => {
-        if (entry.name === "db.json" || entry.name.startsWith("_") || entry.name.startsWith(".")) return;
+        if (entry.name === "db.json" || entry.name === "deployments" || entry.name === "node_modules" || entry.name.startsWith("_") || entry.name.startsWith(".")) return;
         if (entry.isDirectory()) {
           const fullPath = path.join(dirPath, entry.name);
           const relativePath = path.relative(UPLOAD_PATH, fullPath).replace(/\\/g, "/");
@@ -4824,7 +4891,7 @@ app.post("/admin/settings/emails", requireAuth, (req, res) => {
   const { email } = req.body;
   if (!email || typeof email !== 'string') return res.status(400).json({ error: "Invalid email" });
   const db = readDb();
-  if (!db.settings.allowedEmails) db.settings.allowedEmails = ["setupg98@gmail.com", "support@subhan.tech"];
+  if (!db.settings.allowedEmails) db.settings.allowedEmails = ["setupg98@gmail.com", "support@subhanh.com", "support@subhan.tech"];
   if (!db.settings.allowedEmails.includes(email.toLowerCase().trim())) {
     db.settings.allowedEmails.push(email.toLowerCase().trim());
     writeDb(db);
@@ -4868,7 +4935,7 @@ app.post("/admin/settings/notifications/emails", requireAuth, (req, res) => {
   const { email } = req.body;
   if (!email || typeof email !== 'string') return res.status(400).json({ error: "Invalid email" });
   const db = readDb();
-  if (!db.settings.notificationEmails) db.settings.notificationEmails = ["support@subhan.tech"];
+  if (!db.settings.notificationEmails) db.settings.notificationEmails = ["support@subhanh.com", "support@subhan.tech"];
   if (!db.settings.notificationEmails.includes(email.toLowerCase().trim())) {
     db.settings.notificationEmails.push(email.toLowerCase().trim());
     writeDb(db);
@@ -7210,12 +7277,19 @@ app.post("/api/apps", requireAuth, async (req, res) => {
     }
     
     const newApp = appsEngine.createApp(name, subdomain, baseDomain, customId, folderId);
+    if (req.body.icon || req.body.favicon || req.body.logo) {
+      appsEngine.updateApp(newApp.id, { 
+        icon: req.body.icon, 
+        favicon: req.body.favicon, 
+        logo: req.body.logo 
+      });
+    }
     try {
       await cloudflareManager.addRoute(fullDomain, PORT);
     } catch (cfErr) {
       console.warn("Could not add CF route for new app:", cfErr.message);
     }
-    res.json({ success: true, app: newApp });
+    res.json({ success: true, app: appsEngine.getApps().find(a => a.id === newApp.id) || newApp });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Failed to create app" });
@@ -7225,7 +7299,7 @@ app.post("/api/apps", requireAuth, async (req, res) => {
 app.put("/api/apps/:appId", requireAuth, async (req, res) => {
   try {
     const { appId } = req.params;
-    const { name, subdomain, baseDomain, forceTransfer, discordWebhookUrl, folderId } = req.body;
+    const { name, subdomain, baseDomain, forceTransfer, discordWebhookUrl, folderId, icon, favicon, logo } = req.body;
     
     const oldApp = appsEngine.getApps().find(a => a.id === appId);
     if (!oldApp) return res.status(404).json({ error: "App not found" });
@@ -7268,6 +7342,9 @@ app.put("/api/apps/:appId", requireAuth, async (req, res) => {
     }
     const updates = { name, subdomain, baseDomain, discordWebhookUrl };
     if (folderId !== undefined) updates.folderId = folderId;
+    if (icon !== undefined) updates.icon = icon;
+    if (favicon !== undefined) updates.favicon = favicon;
+    if (logo !== undefined) updates.logo = logo;
     const updated = appsEngine.updateApp(appId, updates);
     
     if (oldDomain !== newDomain) {
@@ -7420,6 +7497,54 @@ app.get("/api/hosted/:subdomain", (req, res) => {
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch hosted pages" });
   }
+});
+
+// Public App Favicon & Logo Endpoints
+app.get([
+  "/api/hosted/:subdomain/favicon.ico", 
+  "/api/hosted/:subdomain/favicon.svg", 
+  "/api/hosted/:subdomain/favicon.png",
+  "/api/hosted/:subdomain/logo.png",
+  "/api/hosted/:subdomain/icon",
+  "/api/hosted/:subdomain/apple-touch-icon.png"
+], (req, res) => {
+  try {
+    const { subdomain } = req.params;
+    const apps = appsEngine.getApps();
+    const app = apps.find(a => 
+      a.subdomain === subdomain || 
+      `${a.subdomain}.${a.baseDomain || 'lootops.me'}` === subdomain ||
+      a.id === subdomain
+    );
+    return appsEngine.serveAppFavicon(app, req, res);
+  } catch (err) {
+    res.status(500).send("Failed to serve favicon");
+  }
+});
+
+app.get([
+  "/api/apps/:appId/favicon", 
+  "/api/apps/:appId/favicon.ico", 
+  "/api/apps/:appId/favicon.svg",
+  "/api/apps/:appId/favicon.png",
+  "/api/apps/:appId/logo.png"
+], (req, res) => {
+  try {
+    const { appId } = req.params;
+    const apps = appsEngine.getApps();
+    const app = apps.find(a => a.id === appId || a.subdomain === appId);
+    return appsEngine.serveAppFavicon(app, req, res);
+  } catch (err) {
+    res.status(500).send("Failed to serve favicon");
+  }
+});
+
+// Root fallback server logo endpoints
+app.get(["/logo.png", "/favicon.png"], (req, res) => {
+  const logoBuf = appsEngine.getServerLogoBuffer();
+  res.setHeader("Content-Type", "image/png");
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  return res.send(logoBuf);
 });
 
 // Public App Email Subscription / Waitlist Endpoint
@@ -8100,6 +8225,65 @@ app.get("/api/deployments/check-port", requireAuth, async (req, res) => {
   res.json({ success: true, free: isFree, port: Number(port) });
 });
 
+app.get("/api/deployments/icon/:id", (req, res) => {
+  try {
+    const project = deploymentEngine.getProject(req.params.id);
+    if (!project) return res.status(404).send("Project not found");
+
+    // 1. Explicit logo or icon URL set in project
+    if (project.logo || project.icon) {
+      return res.redirect(project.logo || project.icon);
+    }
+
+    // 2. Discover local favicon or logo file inside project directory
+    const projectDir = path.join(deploymentEngine.APPS_DIR, project.id);
+    if (fs.existsSync(projectDir)) {
+      const candidates = [
+        // Public assets
+        "public/favicon.ico", "public/favicon.png", "public/favicon.svg", "public/favicon.webp",
+        "public/logo.png", "public/logo.svg", "public/logo.webp",
+        "public/icon.png", "public/icon.svg", "public/icon.webp", "public/icon.ico",
+        "public/apple-touch-icon.png", "public/apple-touch-icon-precomposed.png",
+        // Next.js App directory icons
+        "src/app/icon.png", "src/app/icon.svg", "src/app/favicon.ico",
+        "app/icon.png", "app/icon.svg", "app/favicon.ico",
+        // Root icons
+        "favicon.ico", "favicon.png", "favicon.svg", "favicon.webp",
+        "logo.png", "logo.svg", "logo.webp", "icon.png", "icon.svg",
+        // Assets folder
+        "assets/favicon.ico", "assets/favicon.png", "assets/logo.png", "assets/icon.png",
+        "public/assets/favicon.ico", "public/assets/logo.png", "public/assets/icon.png"
+      ];
+
+      for (const rel of candidates) {
+        const fullPath = path.join(projectDir, rel);
+        if (fs.existsSync(fullPath)) {
+          try {
+            const stat = fs.statSync(fullPath);
+            if (stat.isFile() && stat.size > 0) {
+              res.setHeader("Cache-Control", "public, max-age=86400");
+              return res.sendFile(path.resolve(fullPath));
+            }
+          } catch (e) {}
+        }
+      }
+    }
+
+    // 3. Fallback: if project has an assigned domain, redirect to Google Favicon Service
+    if (project.domains && project.domains.length > 0 && project.domains[0]) {
+      const domain = project.domains[0].trim();
+      if (domain) {
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        return res.redirect(302, `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`);
+      }
+    }
+
+    return res.status(404).send("No icon found");
+  } catch (err) {
+    return res.status(500).send("Error fetching project icon");
+  }
+});
+
 app.get("/api/deployments/:id", requireAuth, requireProjectAccess, (req, res) => {
   const project = deploymentEngine.getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "Project not found" });
@@ -8598,9 +8782,41 @@ app.get("/api/deployments/global-settings", requireAuth, requireDeploymentAdmin,
   res.json(deploymentEngine.readGlobalSettings());
 });
 
-app.post("/api/deployments/global-settings", requireAuth, requireDeploymentAdmin, (req, res) => {
+app.post("/api/deployments/global-settings", requireAuth, requireDeploymentAdmin, async (req, res) => {
+  const previous = deploymentEngine.readGlobalSettings();
   const updated = deploymentEngine.writeGlobalSettings(req.body);
+
+  // If user disabled auto-sleep completely, wake all sleeping projects to keep them running 24/7
+  if (previous.autoSleep !== false && req.body.autoSleep === false) {
+    try {
+      const sleepWakeManager = require('./sleep_wake_manager');
+      await sleepWakeManager.wakeAllSleepingProjects();
+    } catch (e) {
+      console.warn("[SleepWakeManager] Failed to wake all projects after disabling auto-sleep:", e.message);
+    }
+  }
+
   res.json({ success: true, settings: updated });
+});
+
+app.post("/api/deployments/wake-all", requireAuth, requireDeploymentAdmin, async (req, res) => {
+  try {
+    const sleepWakeManager = require('./sleep_wake_manager');
+    const result = await sleepWakeManager.wakeAllSleepingProjects();
+    res.json({ success: true, ...result });
+  } catch(e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.post("/api/deployments/sleep-all", requireAuth, requireDeploymentAdmin, async (req, res) => {
+  try {
+    const sleepWakeManager = require('./sleep_wake_manager');
+    const result = await sleepWakeManager.sleepAllRunningProjects();
+    res.json({ success: true, ...result });
+  } catch(e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
 });
 
 app.post("/api/deployments/restart-all", requireAuth, requireDeploymentAdmin, async (req, res) => {
@@ -8807,7 +9023,17 @@ app.post(["/api/deployments/restore", "/api/deployments/restore/:id"], requireAu
         targetProjectId,
         keepDomains,
         autoDeploy,
-        overwrite
+        overwrite,
+        name: req.body.name,
+        subdomain: req.body.subdomain,
+        baseDomain: req.body.baseDomain,
+        domains: req.body.domains,
+        framework: req.body.framework,
+        env: req.body.env,
+        rootDir: req.body.rootDir,
+        installCmd: req.body.installCmd,
+        buildCmd: req.body.buildCmd,
+        startCmd: req.body.startCmd
       });
       return res.json({ success: true, message: `Successfully restored ${result.restoredCount} project(s)!`, ...result });
     } else if (req.body && (req.body.projects || req.body.project)) {
@@ -8820,6 +9046,72 @@ app.post(["/api/deployments/restore", "/api/deployments/restore/:id"], requireAu
   } catch (err) {
     console.error("Deployments restore error:", err);
     res.status(500).json({ success: false, error: err.message || "Failed to restore backup" });
+  }
+});
+
+// ── DIRECT ZIP DEPLOY (FIRST-CLASS FEATURE) ──────────────────────────────────
+app.post("/api/deployments/deploy-zip", requireAuth, uploadDeployMemory.single("file"), async (req, res) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ success: false, error: "No ZIP archive file uploaded" });
+    }
+
+    const options = {
+      name: req.body.name,
+      subdomain: req.body.subdomain,
+      baseDomain: req.body.baseDomain,
+      domains: req.body.domains,
+      framework: req.body.framework || "auto",
+      env: req.body.env,
+      rootDir: req.body.rootDir || "",
+      installCmd: req.body.installCmd,
+      buildCmd: req.body.buildCmd,
+      startCmd: req.body.startCmd,
+      targetProjectId: req.body.targetProjectId || null,
+      autoDeploy: req.body.autoDeploy !== "false" && req.body.autoDeploy !== false,
+      overwrite: req.body.overwrite === "true" || req.body.overwrite === true
+    };
+
+    const result = await deploymentEngine.restoreFromZipBuffer(req.file.buffer, options);
+    const deployedProject = result.projects?.[0] || null;
+
+    res.json({
+      success: true,
+      message: `Project "${deployedProject?.name || 'ZIP App'}" successfully imported and queued for deployment!`,
+      project: deployedProject,
+      ...result
+    });
+  } catch (err) {
+    console.error("Direct ZIP deploy error:", err);
+    res.status(500).json({ success: false, error: err.message || "Failed to deploy ZIP archive" });
+  }
+});
+
+// ── 1-CLICK STARTER TEMPLATES ───────────────────────────────────────────────
+app.post("/api/deployments/deploy-template", requireAuth, async (req, res) => {
+  try {
+    const { template, name, subdomain, baseDomain, domains, env, autoDeploy } = req.body;
+    if (!template) {
+      return res.status(400).json({ success: false, error: "Template identifier is required (e.g. 'vite-react', 'nextjs', 'static', 'express', 'fastapi')" });
+    }
+
+    const result = await deploymentEngine.createProjectFromTemplate(template, {
+      name,
+      subdomain,
+      baseDomain,
+      domains,
+      env,
+      autoDeploy: autoDeploy !== false
+    });
+
+    res.json({
+      success: true,
+      message: `Starter project "${result.project?.name}" created and queued for deployment!`,
+      project: result.project
+    });
+  } catch (err) {
+    console.error("Deploy template error:", err);
+    res.status(500).json({ success: false, error: err.message || "Failed to create starter template" });
   }
 });
 
@@ -10333,7 +10625,7 @@ try {
       const dbData = readDb();
       const authorizedEmails = dbData.settings?.allowedEmails?.length
         ? dbData.settings.allowedEmails
-        : ["setupg98@gmail.com", "support@subhan.tech"];
+        : ["setupg98@gmail.com", "support@subhanh.com", "support@subhan.tech"];
       if (!authorizedEmails.includes(decoded.email)) {
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
@@ -10353,8 +10645,10 @@ try {
   wss.on("connection", (ws) => {
     console.log("🖥️  Terminal WebSocket connected");
 
-    const shell = process.env.SHELL || (process.platform === "win32" ? "powershell.exe" : "bash");
-    const ptyProcess = pty.spawn(shell, [], {
+    const shell = process.platform === "win32" ? "ssh.exe" : "ssh";
+    const args = ["subhan@10.0.0.31"];
+    
+    const ptyProcess = pty.spawn(shell, args, {
       name: "xterm-256color",
       cols: 120,
       rows: 30,
@@ -10424,3 +10718,4 @@ try {
   console.warn("⚠️  WebSocket terminal disabled (node-pty or ws not installed):", e.message);
   console.warn("   To enable: npm install ws node-pty");
 }
+

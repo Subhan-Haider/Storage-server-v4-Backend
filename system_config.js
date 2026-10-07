@@ -31,7 +31,7 @@ const DEFAULT_CONFIG = {
     'http://127.0.0.1:5173',
     'http://127.0.0.1:8080'
   ],
-  adminEmails: ['setupg98@gmail.com', 'support@subhan.tech'],
+  adminEmails: ['setupg98@gmail.com', 'support@subhanh.com', 'support@subhan.tech'],
   tunnel: {
     enabled: true,
     mode: 'auto', // 'auto' | 'token' | 'config_file'
@@ -96,3 +96,4 @@ module.exports = {
   updateSystemConfig,
   CONFIG_FILE
 };
+

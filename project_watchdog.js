@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 
-const UPLOAD_PATH = process.env.UPLOAD_PATH || "/var/www/storage/uploads";
+const UPLOAD_PATH = process.env.UPLOAD_PATH || (process.platform === 'win32' ? require('path').join(__dirname, '../uploads') : "/var/www/storage/uploads");
 const DB_PATH = path.join(UPLOAD_PATH, "db.json");
 const DEPLOYMENTS_DIR = path.join(UPLOAD_PATH, "deployments");
 

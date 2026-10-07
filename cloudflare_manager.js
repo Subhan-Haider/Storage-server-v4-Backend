@@ -110,7 +110,7 @@ async function autoFixLocalhost() {
       ingressNode.items.forEach(item => {
         if (item.has('hostname')) {
           const h = item.get('hostname');
-          if (h === primaryHost || h === 'storage.subhan.tech' || h === 'storage.lootops.me') {
+          if (h === primaryHost || h === 'storage.subhanh.com' || h === 'storage.lootops.me') {
             hasPrimaryRoute = true;
           }
         }
@@ -170,18 +170,30 @@ async function addRoute(hostname, port) {
     throw new Error("Ingress section missing or invalid in config");
   }
 
-  // Check if route exists
-  const exists = doc.toJSON().ingress.some(i => i.hostname === hostname);
-  if (exists) throw new Error(`Route for ${hostname} already exists`);
+  const domains = ['lootops.me', 'subhan.tech', 'subhanh.com'];
+  let sub = "";
+  for (const d of domains) {
+    if (hostname.endsWith('.' + d)) {
+      sub = hostname.substring(0, hostname.length - d.length - 1);
+      break;
+    }
+  }
 
-  const newRoute = doc.createNode({
-    hostname: hostname,
-    service: `http://127.0.0.1:${port}`
-  });
+  const hostnamesToAdd = sub ? domains.map(d => `${sub}.${d}`) : [hostname];
 
-  // Insert before the last item (which should be http_status:404)
-  const len = ingressNode.items.length;
-  ingressNode.items.splice(len - 1, 0, newRoute);
+  for (const h of hostnamesToAdd) {
+    // Check if route exists
+    const exists = doc.toJSON().ingress.some(i => i.hostname === h);
+    if (!exists) {
+      const newRoute = doc.createNode({
+        hostname: h,
+        service: `http://127.0.0.1:${port}`
+      });
+      // Insert before the last item (which should be http_status:404)
+      const len = ingressNode.items.length;
+      ingressNode.items.splice(len - 1, 0, newRoute);
+    }
+  }
 
   validateConfig(doc);
 
@@ -209,20 +221,31 @@ async function deleteRoute(hostname) {
     throw new Error("Ingress section missing or invalid in config");
   }
 
-  let indexToRemove = -1;
-  const jsonIngress = doc.toJSON().ingress;
-  for (let i = 0; i < jsonIngress.length; i++) {
-    if (jsonIngress[i].hostname === hostname) {
-      indexToRemove = i;
+  const domains = ['lootops.me', 'subhan.tech', 'subhanh.com'];
+  let sub = "";
+  for (const d of domains) {
+    if (hostname.endsWith('.' + d)) {
+      sub = hostname.substring(0, hostname.length - d.length - 1);
       break;
     }
   }
 
-  if (indexToRemove === -1) {
-    throw new Error(`Route for ${hostname} not found`);
+  const hostnamesToRemove = sub ? domains.map(d => `${sub}.${d}`) : [hostname];
+
+  for (const h of hostnamesToRemove) {
+    let indexToRemove = -1;
+    const jsonIngress = doc.toJSON().ingress;
+    for (let i = 0; i < jsonIngress.length; i++) {
+      if (jsonIngress[i].hostname === h) {
+        indexToRemove = i;
+        break;
+      }
+    }
+    if (indexToRemove !== -1) {
+      ingressNode.items.splice(indexToRemove, 1);
+    }
   }
 
-  ingressNode.items.splice(indexToRemove, 1);
   validateConfig(doc);
 
   const newYaml = String(doc);
@@ -290,8 +313,50 @@ async function setupTunnelConfig({ tunnelName, token, credentialsFile, backendHo
   const host = backendHostname || config.backendHostname || 'storage.lootops.me';
   const port = backendPort || config.backendPort || 5000;
 
-  // Build clean YAML configuration
-  const newConfigDoc = yaml.parseDocument(`tunnel: ${name}
+  // Build clean YAML configuration by merging with existing if present
+  let newConfigDoc;
+  if (fs.existsSync(CONFIG_PATH)) {
+    const fileContent = fs.readFileSync(CONFIG_PATH, 'utf8');
+    newConfigDoc = yaml.parseDocument(fileContent);
+    newConfigDoc.set('tunnel', name);
+    newConfigDoc.set('credentials-file', credPath);
+    
+    const ingressNode = newConfigDoc.get('ingress');
+    if (ingressNode && ingressNode.items) {
+      const domains = ['lootops.me', 'subhan.tech', 'subhanh.com'];
+      let sub = "";
+      for (const d of domains) {
+        if (host.endsWith('.' + d)) {
+          sub = host.substring(0, host.length - d.length - 1);
+          break;
+        }
+      }
+      const hostnamesToAdd = sub ? domains.map(d => `${sub}.${d}`) : [host];
+
+      for (const h of hostnamesToAdd) {
+        let found = false;
+        ingressNode.items.forEach(item => {
+          if (item.has('hostname') && item.get('hostname') === h) {
+            item.set('service', `http://127.0.0.1:${port}`);
+            found = true;
+          }
+        });
+        if (!found) {
+          const newRoute = newConfigDoc.createNode({
+            hostname: h,
+            service: `http://127.0.0.1:${port}`
+          });
+          const len = ingressNode.items.length;
+          if (len > 0 && ingressNode.items[len - 1].has('service') && ingressNode.items[len - 1].get('service') === 'http_status:404') {
+            ingressNode.items.splice(len - 1, 0, newRoute);
+          } else {
+            ingressNode.items.push(newRoute);
+          }
+        }
+      }
+    }
+  } else {
+    newConfigDoc = yaml.parseDocument(`tunnel: ${name}
 credentials-file: ${credPath}
 
 ingress:
@@ -299,6 +364,7 @@ ingress:
     service: http://127.0.0.1:${port}
   - service: http_status:404
 `);
+  }
 
   validateConfig(newConfigDoc);
 
@@ -390,3 +456,4 @@ module.exports = {
   testTunnelConnection,
   CONFIG_PATH
 };
+

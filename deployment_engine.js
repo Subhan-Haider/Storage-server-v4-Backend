@@ -19,22 +19,24 @@ function cpr(src, dest) {
   fs.cpSync(src, dest, { recursive: true });
 }
 
-const UPLOAD_PATH = process.env.UPLOAD_PATH || "/var/www/storage/uploads";
-const DEPLOYMENTS_DIR = process.env.DEPLOYMENTS_DIR || (isWindows ? path.join(UPLOAD_PATH, "Websites") : "/var/www/storage/Websites");
+const UPLOAD_PATH = process.env.UPLOAD_PATH || (process.platform === 'win32' ? require('path').join(__dirname, '../uploads') : "/var/www/storage/uploads");
+const DEPLOYMENTS_DIR = process.env.DEPLOYMENTS_DIR || (process.platform === 'win32' ? require('path').join(UPLOAD_PATH, "Websites") : "/var/www/storage/Websites");
 const PROJECTS_DB_PATH = path.join(DEPLOYMENTS_DIR, "projects.json");
 const GLOBAL_SETTINGS_PATH = path.join(DEPLOYMENTS_DIR, "global_settings.json");
 const LOGS_DIR = path.join(DEPLOYMENTS_DIR, "logs");
 const BACKUPS_DIR = path.join(DEPLOYMENTS_DIR, "backups");
-const APPS_DIR = process.env.WEBSITES_PATH || "/var/www/storage/Websites";
+const APPS_DIR = process.env.WEBSITES_PATH || DEPLOYMENTS_DIR;
 
 const DEFAULT_GLOBAL_SETTINGS = {
-  defaultBaseDomain: "subhan.tech",
+  defaultBaseDomain: "subhanh.com",
   defaultRuntime: "node",
   defaultNodeVersion: "20",
   defaultPortRangeStart: 3000,
   defaultPortRangeEnd: 4999,
   autoDeployOnPush: true,
   autoRestartOnCrash: true,
+  autoSleep: true,
+  defaultAutoSleepMinutes: 30,
   buildTimeoutMinutes: 10,
   globalEnv: {
     NODE_ENV: "production"
@@ -130,7 +132,7 @@ function generateProjectId(name, projects) {
 }
 
 function generateAutoDomain(nameOrId, projects, baseDomain) {
-  const cleanBase = (baseDomain || "subhan.tech").toLowerCase().trim().replace(/^\./, '');
+  const cleanBase = (baseDomain || "subhanh.com").toLowerCase().trim().replace(/^\./, '');
   const slug = (nameOrId || "app")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -154,11 +156,70 @@ function generateAutoDomain(nameOrId, projects, baseDomain) {
   return candidate;
 }
 
+function parseEnvInput(input) {
+  if (!input) return {};
+  if (typeof input === "object" && !Array.isArray(input)) return input;
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try { return JSON.parse(trimmed); } catch (e) {}
+    }
+    const result = {};
+    const lines = trimmed.split(/\r?\n/);
+    for (const line of lines) {
+      const match = line.match(/^\s*([\w.-]+)\s*=\s*(.*)?\s*$/);
+      if (match) {
+        let val = match[2] !== undefined ? match[2] : "";
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.slice(1, -1);
+        }
+        result[match[1]] = val;
+      }
+    }
+    return result;
+  }
+  return {};
+}
+
+function resolveDomains(options, fallbackName, projects) {
+  const globalSettings = readGlobalSettings();
+  const baseDomain = (options?.baseDomain || globalSettings.defaultBaseDomain || "subhanh.com").toLowerCase().trim().replace(/^\./, '');
+  let targetDomains = [];
+
+  if (Array.isArray(options?.domains) && options.domains.length > 0) {
+    targetDomains = options.domains.map(d => typeof d === 'string' ? d.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim() : d).filter(Boolean);
+  } else if (typeof options?.domains === "string" && options.domains.trim()) {
+    try {
+      const parsed = JSON.parse(options.domains);
+      if (Array.isArray(parsed)) {
+        targetDomains = parsed.map(d => typeof d === 'string' ? d.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim() : d).filter(Boolean);
+      }
+    } catch(e) {
+      targetDomains = options.domains.split(",").map(d => d.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim()).filter(Boolean);
+    }
+  }
+
+  if (targetDomains.length === 0 && options?.subdomain && typeof options.subdomain === "string" && options.subdomain.trim()) {
+    let sub = options.subdomain.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/(^-|-$)/g, '');
+    if (sub.includes(".")) {
+      targetDomains = [sub];
+    } else {
+      targetDomains = [`${sub}.${baseDomain}`];
+    }
+  }
+
+  if (targetDomains.length === 0) {
+    targetDomains = [generateAutoDomain(options?.name || fallbackName, projects, baseDomain)];
+  }
+
+  return targetDomains;
+}
+
 function createProject(data) {
   const projects = readProjects();
   const id = generateProjectId(data.name, projects);
   const globalSettings = readGlobalSettings();
-  const baseDomain = globalSettings.defaultBaseDomain || "subhan.tech";
+  const baseDomain = globalSettings.defaultBaseDomain || "subhanh.com";
 
   let initialDomains = Array.isArray(data.domains) 
     ? data.domains.map(d => typeof d === 'string' ? d.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim() : d).filter(Boolean)
@@ -614,15 +675,23 @@ async function deployProject(projectId) {
     }
 
     if (project.repository === "raw") {
-      appendLog(projectId, `Creating raw static deployment...`, "info");
-      fs.mkdirSync(tempDir, { recursive: true });
-      if (!fs.existsSync(path.join(tempDir, "index.html"))) {
-        fs.writeFileSync(path.join(tempDir, "index.html"), project.rawContent || "<h1>Hello World</h1>");
-      } else {
-        const onDisk = fs.readFileSync(path.join(tempDir, "index.html"), "utf8");
-        if (project.rawContent !== onDisk) {
-          updateProject(projectId, { rawContent: onDisk });
-          project.rawContent = onDisk;
+      const hasAppFiles = fs.existsSync(path.join(tempDir, "package.json")) ||
+                          fs.existsSync(path.join(tempDir, "server.js")) ||
+                          fs.existsSync(path.join(tempDir, "app.js")) ||
+                          fs.existsSync(path.join(tempDir, "requirements.txt")) ||
+                          fs.existsSync(path.join(tempDir, "public", "index.html"));
+
+      if (!hasAppFiles && project.framework === "static") {
+        appendLog(projectId, `Creating raw static deployment...`, "info");
+        fs.mkdirSync(tempDir, { recursive: true });
+        if (!fs.existsSync(path.join(tempDir, "index.html"))) {
+          fs.writeFileSync(path.join(tempDir, "index.html"), project.rawContent || "<h1>Hello World</h1>");
+        } else {
+          const onDisk = fs.readFileSync(path.join(tempDir, "index.html"), "utf8");
+          if (project.rawContent !== onDisk) {
+            updateProject(projectId, { rawContent: onDisk });
+            project.rawContent = onDisk;
+          }
         }
       }
     } else {
@@ -847,6 +916,40 @@ async function deployProject(projectId) {
                    pkg.scripts.build = pkg.scripts.build.replace(/tsc -b && /g, "").replace(/tsc && /g, "");
                    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
                    appendLog(projectId, `Hotfix: Removed strict TypeScript type checking from build script to prevent build failure`, "warn");
+                }
+              }
+            } catch (e) {}
+
+            // Auto-configure Vite allowedHosts for preview/dev on custom domains
+            try {
+              const pkgPath = path.join(workingDir, "package.json");
+              if (fs.existsSync(pkgPath)) {
+                let pkgStr = fs.readFileSync(pkgPath, "utf8");
+                let pkg = JSON.parse(pkgStr);
+                if (pkg.scripts && pkg.scripts.preview && !pkg.scripts.preview.includes("--host")) {
+                  pkg.scripts.preview = pkg.scripts.preview + " --host 0.0.0.0";
+                  fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
+                }
+              }
+
+              for (const viteCfgName of ['vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'vite.config.cjs']) {
+                const cfgPath = path.join(workingDir, viteCfgName);
+                if (fs.existsSync(cfgPath)) {
+                  let cfg = fs.readFileSync(cfgPath, 'utf8');
+                  if (!cfg.includes('allowedHosts')) {
+                    if (cfg.includes('defineConfig({')) {
+                      cfg = cfg.replace('defineConfig({', 'defineConfig({\n    preview: { allowedHosts: true },\n    server: { allowedHosts: true },');
+                    } else if (/defineConfig\s*\(\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{/.test(cfg)) {
+                      cfg = cfg.replace(/return\s*\{/, 'return {\n    preview: { allowedHosts: true },\n    server: { allowedHosts: true },');
+                    } else if (cfg.includes('export default {')) {
+                      cfg = cfg.replace('export default {', 'export default {\n    preview: { allowedHosts: true },\n    server: { allowedHosts: true },');
+                    } else if (cfg.includes('module.exports = {')) {
+                      cfg = cfg.replace('module.exports = {', 'module.exports = {\n    preview: { allowedHosts: true },\n    server: { allowedHosts: true },');
+                    }
+                    fs.writeFileSync(cfgPath, cfg, 'utf8');
+                    appendLog(projectId, `Configured Vite allowedHosts for external domain access`, "info");
+                  }
+                  break;
                 }
               }
             } catch (e) {}
@@ -1114,7 +1217,36 @@ if (dynamicPort) {
           appendLog(projectId, `[Auto-Detect] Found Node server script '${serverFile}' in static project. Starting with Node.js to enable backend APIs...`, "info");
           startCmd = `node -r ./port-hijacker.cjs ${serverFile}`;
         } else {
-          startCmd = `npx -y serve . -p ${port}`;
+          // Ensure index.html exists to avoid "Index of" directory listing
+          if (!fs.existsSync(path.join(liveWorkingDir, "index.html"))) {
+            if (fs.existsSync(path.join(liveWorkingDir, "public", "index.html"))) {
+              try { fs.copyFileSync(path.join(liveWorkingDir, "public", "index.html"), path.join(liveWorkingDir, "index.html")); } catch(e) {}
+            } else {
+              try {
+                const htmlFiles = fs.readdirSync(liveWorkingDir).filter(f => f.endsWith('.html') && f !== 'index.html');
+                if (htmlFiles.length > 0) {
+                  const preferred = htmlFiles.find(f => ['checkout.html', 'home.html', 'main.html', 'default.html', 'landing.html'].includes(f.toLowerCase())) || htmlFiles[0];
+                  fs.copyFileSync(path.join(liveWorkingDir, preferred), path.join(liveWorkingDir, "index.html"));
+                  appendLog(projectId, `[Auto-Fix] Created index.html from '${preferred}' to prevent directory listing`, "info");
+                }
+              } catch(e) {}
+            }
+          }
+          // Create serve.json to disable directory listing and block sensitive files
+          const serveJsonPath = path.join(liveWorkingDir, "serve.json");
+          if (!fs.existsSync(serveJsonPath)) {
+            try {
+              fs.writeFileSync(serveJsonPath, JSON.stringify({
+                cleanUrls: true,
+                directoryListing: false,
+                rewrites: [
+                  { source: ".env*", destination: "/404" },
+                  { source: "*.cjs", destination: "/404" }
+                ]
+              }, null, 2), "utf8");
+            } catch(e) {}
+          }
+          startCmd = `npx -y serve -s . -p ${port}`;
         }
       } else if (framework === "python") {
         if (fs.existsSync(path.join(liveWorkingDir, "manage.py"))) {
@@ -1255,7 +1387,7 @@ process.on('SIGTERM', () => proc.kill('SIGTERM'));
     // 6. Cloudflare Tunnel
     if (!project.domains || !Array.isArray(project.domains) || project.domains.length === 0) {
       const globalSettings = readGlobalSettings();
-      const baseDomain = globalSettings.defaultBaseDomain || "subhan.tech";
+      const baseDomain = globalSettings.defaultBaseDomain || "subhanh.com";
       const autoDomain = generateAutoDomain(project.name || project.id, readProjects(), baseDomain);
       project.domains = [autoDomain];
       updateProject(projectId, { domains: project.domains });
@@ -1519,32 +1651,42 @@ async function restoreFromZipBuffer(buffer, options = {}) {
     }
     const projData = parsed.project || parsed;
 
-    const newId = (options.overwrite && projData.id) ? projData.id : crypto.randomUUID();
+    const targetName = options.name || projData.name || "Restored App";
+    const newId = (options.overwrite && projData.id) ? projData.id : generateProjectId(targetName, existingProjects);
 
-    let targetDomains = Array.isArray(projData.domains) ? [...projData.domains] : [];
-    if (!keepDomains) {
-      targetDomains = [];
+    let targetDomains = [];
+    if (options.domains || options.subdomain) {
+      targetDomains = resolveDomains(options, targetName, existingProjects);
+    } else if (keepDomains && Array.isArray(projData.domains) && projData.domains.length > 0) {
+      targetDomains = [...projData.domains];
+    } else {
+      targetDomains = resolveDomains(options, targetName, existingProjects);
     }
+
+    const mergedEnv = {
+      ...(projData.env || {}),
+      ...(options.env ? parseEnvInput(options.env) : {})
+    };
 
     const newProject = {
       id: newId,
-      name: options.name || projData.name || "Restored App",
-      description: projData.description || "",
+      name: targetName,
+      description: projData.description || "Restored from backup",
       repository: projData.repository || "raw",
       branch: projData.branch || "main",
       runtime: projData.runtime || "node",
-      framework: projData.framework || "static",
+      framework: options.framework && options.framework !== "auto" ? options.framework : (projData.framework || "static"),
       domains: targetDomains,
       status: "idle",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       lastDeployment: null,
-      env: projData.env || {},
+      env: mergedEnv,
       port: null,
-      rootDir: projData.rootDir || "",
-      installCmd: projData.installCmd || "",
-      buildCmd: projData.buildCmd || "",
-      startCmd: projData.startCmd || "",
+      rootDir: options.rootDir !== undefined ? options.rootDir : (projData.rootDir || ""),
+      installCmd: options.installCmd !== undefined ? options.installCmd : (projData.installCmd || ""),
+      buildCmd: options.buildCmd !== undefined ? options.buildCmd : (projData.buildCmd || ""),
+      startCmd: options.startCmd !== undefined ? options.startCmd : (projData.startCmd || ""),
       rawContent: projData.rawContent || "",
       database: projData.database || "none",
       folder: projData.folder || null,
@@ -1654,9 +1796,10 @@ async function restoreFromZipBuffer(buffer, options = {}) {
       writeGlobalSettings(parsed.globalSettings);
     }
   } 
-  // Mode 4: Generic Source Code / HTML / App ZIP Archive without Manifest
+  // Mode 4: Generic Source Code / HTML / App ZIP Archive without Manifest (Direct ZIP Deploy)
   else {
-    const newId = crypto.randomUUID();
+    const rawName = options.name || "Imported App";
+    const newId = generateProjectId(rawName, existingProjects);
     const projectDir = path.join(APPS_DIR, newId);
     fs.mkdirSync(projectDir, { recursive: true });
 
@@ -1692,7 +1835,7 @@ async function restoreFromZipBuffer(buffer, options = {}) {
     let detectedInstallCmd = "";
     let detectedBuildCmd = "";
     let detectedStartCmd = "";
-    let detectedName = options.name || "Imported Zip App";
+    let detectedName = options.name || "Imported App";
     let rawContent = "";
 
     const pkgPath = path.join(projectDir, "package.json");
@@ -1743,22 +1886,37 @@ async function restoreFromZipBuffer(buffer, options = {}) {
       } catch (e) {}
     }
 
+    // User overrides for framework and commands
+    if (options.framework && options.framework !== "auto") {
+      detectedFramework = options.framework;
+      if (options.framework === "python") detectedRuntime = "python";
+      else if (options.framework === "docker" || options.framework === "docker-compose") detectedRuntime = "docker";
+      else detectedRuntime = "node";
+    }
+    if (options.installCmd !== undefined && options.installCmd !== "") detectedInstallCmd = options.installCmd;
+    if (options.buildCmd !== undefined && options.buildCmd !== "") detectedBuildCmd = options.buildCmd;
+    if (options.startCmd !== undefined && options.startCmd !== "") detectedStartCmd = options.startCmd;
+
+    // Resolve domains / subdomains
+    const targetDomains = resolveDomains(options, detectedName, existingProjects);
+    const parsedEnv = parseEnvInput(options.env);
+
     const newProject = {
       id: newId,
-      name: detectedName,
-      description: "Imported from ZIP archive",
+      name: options.name || detectedName,
+      description: "Deployed via ZIP archive",
       repository: "raw",
       branch: "main",
       runtime: detectedRuntime,
       framework: detectedFramework,
-      domains: [],
+      domains: targetDomains,
       status: "idle",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       lastDeployment: null,
-      env: {},
+      env: parsedEnv,
       port: null,
-      rootDir: "",
+      rootDir: options.rootDir || "",
       installCmd: detectedInstallCmd,
       buildCmd: detectedBuildCmd,
       startCmd: detectedStartCmd,
@@ -1786,6 +1944,487 @@ async function restoreFromZipBuffer(buffer, options = {}) {
   };
 }
 
+// ── CREATE PROJECT FROM STARTER TEMPLATE ──────────────────────────────────────
+async function createProjectFromTemplate(templateKey, options = {}) {
+  const existingProjects = readProjects();
+  const rawName = options.name || `${templateKey || "starter"}-app`;
+  const newId = generateProjectId(rawName, existingProjects);
+  const projectDir = path.join(APPS_DIR, newId);
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const targetDomains = resolveDomains(options, rawName, existingProjects);
+  const parsedEnv = parseEnvInput(options.env);
+
+  let detectedFramework = "static";
+  let detectedRuntime = "node";
+  let detectedInstallCmd = "";
+  let detectedBuildCmd = "";
+  let detectedStartCmd = "";
+  let rawContent = "";
+
+  const key = (templateKey || "").toLowerCase().trim();
+
+  if (key === "vite-react" || key === "react" || key === "vite") {
+    detectedFramework = "vite";
+    detectedRuntime = "node";
+    detectedInstallCmd = "npm install";
+    detectedBuildCmd = "npm run build";
+    detectedStartCmd = "npm run preview";
+
+    fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
+
+    fs.writeFileSync(path.join(projectDir, "package.json"), JSON.stringify({
+      name: newId,
+      private: true,
+      version: "1.0.0",
+      type: "module",
+      scripts: {
+        dev: "vite",
+        build: "vite build",
+        preview: "vite preview --host 0.0.0.0"
+      },
+      dependencies: {
+        react: "^18.3.1",
+        "react-dom": "^18.3.1",
+        "lucide-react": "^0.344.0"
+      },
+      devDependencies: {
+        "@vitejs/plugin-react": "^4.3.1",
+        vite: "^6.0.0"
+      }
+    }, null, 2));
+
+    fs.writeFileSync(path.join(projectDir, "vite.config.js"), `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    host: '0.0.0.0',
+    allowedHosts: true
+  },
+  preview: {
+    host: '0.0.0.0',
+    allowedHosts: true
+  }
+});
+`);
+
+    fs.writeFileSync(path.join(projectDir, "index.html"), `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${rawName} - LootOps Cloud</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  </head>
+  <body style="margin: 0; background-color: #0b0f19; font-family: 'Plus Jakarta Sans', sans-serif; color: #f8fafc;">
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+`);
+
+    fs.writeFileSync(path.join(projectDir, "src/main.jsx"), `import React from 'react';
+import ReactDOM from 'react-dom/client';
+import App from './App.jsx';
+import './index.css';
+
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
+`);
+
+    fs.writeFileSync(path.join(projectDir, "src/App.jsx"), `import React, { useState } from 'react';
+import { Rocket, Zap, Server, ShieldCheck, Heart, Sparkles } from 'lucide-react';
+
+export default function App() {
+  const [count, setCount] = useState(0);
+
+  return (
+    <div className="container">
+      <div className="glow glow-1"></div>
+      <div className="glow glow-2"></div>
+      
+      <header className="header">
+        <div className="badge">
+          <Sparkles size={14} className="icon-pulse" />
+          <span>Deployed on LootOps Cloud Engine</span>
+        </div>
+      </header>
+
+      <main className="hero">
+        <h1 className="title">
+          React 18 + <span className="gradient-text">Vite 6</span>
+        </h1>
+        <p className="subtitle">
+          Your modern, lightning-fast web application is live with Cloudflare edge tunnels and automated SSL.
+        </p>
+
+        <div className="card-box">
+          <div className="counter-row">
+            <button className="btn-primary" onClick={() => setCount(c => c + 1)}>
+              <Zap size={18} />
+              Clicked {count} {count === 1 ? 'time' : 'times'}
+            </button>
+            <button className="btn-secondary" onClick={() => setCount(0)}>
+              Reset
+            </button>
+          </div>
+          <p className="hint">Edit <code>src/App.jsx</code> and deploy again to see instant live updates.</p>
+        </div>
+
+        <div className="features-grid">
+          <div className="feature-card">
+            <Rocket className="feat-icon" />
+            <h3>Blazing Fast</h3>
+            <p>Vite 6 instant HMR and optimized production bundles with zero cold starts.</p>
+          </div>
+          <div className="feature-card">
+            <Server className="feat-icon" />
+            <h3>Edge Tunnel Routing</h3>
+            <p>Direct low-latency Cloudflare routing without exposing raw network ports.</p>
+          </div>
+          <div className="feature-card">
+            <ShieldCheck className="feat-icon" />
+            <h3>Vite Allowed Hosts</h3>
+            <p>Fully pre-configured for subdomains and reverse proxies out of the box.</p>
+          </div>
+        </div>
+      </main>
+
+      <footer className="footer">
+        <p>Built with <Heart size={14} color="#f43f5e" fill="#f43f5e" /> for high-velocity teams</p>
+      </footer>
+    </div>
+  );
+}
+`);
+
+    fs.writeFileSync(path.join(projectDir, "src/index.css"), `* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #0b0f19; color: #f8fafc; min-height: 100vh; overflow-x: hidden; }
+.container { max-width: 1000px; margin: 0 auto; padding: 40px 24px; position: relative; min-height: 100vh; display: flex; flex-direction: column; justify-content: space-between; }
+.glow { position: absolute; border-radius: 50%; filter: blur(100px); opacity: 0.25; pointer-events: none; }
+.glow-1 { top: 0; left: 20%; width: 350px; height: 350px; background: #6366f1; }
+.glow-2 { top: 30%; right: 10%; width: 300px; height: 300px; background: #06b6d4; }
+.header { display: flex; justify-content: center; margin-bottom: 30px; }
+.badge { display: inline-flex; align-items: center; gap: 8px; background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(99, 102, 241, 0.3); padding: 8px 16px; border-radius: 999px; font-size: 0.85rem; color: #a5b4fc; }
+.hero { text-align: center; margin-top: 20px; }
+.title { font-size: clamp(2.5rem, 5vw, 4rem); font-weight: 800; letter-spacing: -0.03em; margin-bottom: 16px; }
+.gradient-text { background: linear-gradient(135deg, #38bdf8 0%, #818cf8 50%, #c084fc 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+.subtitle { font-size: 1.15rem; color: #94a3b8; max-width: 600px; margin: 0 auto 36px; line-height: 1.6; }
+.card-box { background: rgba(30, 41, 59, 0.6); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 20px; padding: 28px; max-width: 440px; margin: 0 auto 48px; }
+.counter-row { display: flex; gap: 12px; justify-content: center; margin-bottom: 14px; }
+.btn-primary { background: linear-gradient(135deg, #4f46e5, #6366f1); color: white; border: none; padding: 12px 24px; border-radius: 12px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 8px; transition: transform 0.15s, box-shadow 0.15s; }
+.btn-primary:hover { transform: translateY(-2px); box-shadow: 0 10px 25px -5px rgba(99, 102, 241, 0.5); }
+.btn-secondary { background: rgba(255, 255, 255, 0.05); color: #cbd5e1; border: 1px solid rgba(255, 255, 255, 0.1); padding: 12px 18px; border-radius: 12px; font-weight: 600; cursor: pointer; }
+.btn-secondary:hover { background: rgba(255, 255, 255, 0.1); }
+.hint { font-size: 0.85rem; color: #64748b; }
+.hint code { background: rgba(0, 0, 0, 0.3); padding: 2px 6px; border-radius: 4px; color: #38bdf8; }
+.features-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; text-align: left; margin-top: 20px; }
+.feature-card { background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 16px; padding: 24px; transition: border-color 0.2s; }
+.feature-card:hover { border-color: rgba(99, 102, 241, 0.4); }
+.feat-icon { color: #818cf8; margin-bottom: 12px; }
+.feature-card h3 { font-size: 1.1rem; margin-bottom: 8px; font-weight: 700; color: #f1f5f9; }
+.feature-card p { font-size: 0.9rem; color: #94a3b8; line-height: 1.5; }
+.footer { text-align: center; margin-top: 40px; font-size: 0.85rem; color: #64748b; display: flex; align-items: center; justify-content: center; gap: 6px; }
+`);
+  } else if (key === "nextjs" || key === "next") {
+    detectedFramework = "nextjs";
+    detectedRuntime = "node";
+    detectedInstallCmd = "npm install";
+    detectedBuildCmd = "npm run build";
+    detectedStartCmd = "npm start";
+
+    fs.mkdirSync(path.join(projectDir, "app"), { recursive: true });
+
+    fs.writeFileSync(path.join(projectDir, "package.json"), JSON.stringify({
+      name: newId,
+      version: "0.1.0",
+      private: true,
+      scripts: {
+        dev: "next dev",
+        build: "next build",
+        start: "next start"
+      },
+      dependencies: {
+        react: "^19.0.0",
+        "react-dom": "^19.0.0",
+        next: "15.1.0"
+      }
+    }, null, 2));
+
+    fs.writeFileSync(path.join(projectDir, "next.config.js"), `/** @type {import('next').NextConfig} */
+const nextConfig = {
+  reactStrictMode: true,
+};
+module.exports = nextConfig;
+`);
+
+    fs.writeFileSync(path.join(projectDir, "app/layout.jsx"), `export const metadata = {
+  title: "${rawName} - Next.js 15 on LootOps",
+  description: "High-performance Server-Rendered React App",
+};
+
+export default function RootLayout({ children }) {
+  return (
+    <html lang="en">
+      <body style={{ margin: 0, background: '#0a0a0c', color: '#ededed', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+        {children}
+      </body>
+    </html>
+  );
+}
+`);
+
+    fs.writeFileSync(path.join(projectDir, "app/page.jsx"), `export default function Home() {
+  return (
+    <main style={{ maxWidth: 840, margin: '60px auto', padding: '0 24px', textAlign: 'center' }}>
+      <div style={{ display: 'inline-block', padding: '6px 16px', borderRadius: 999, background: 'rgba(255,255,255,0.08)', fontSize: 13, color: '#38bdf8', marginBottom: 24 }}>
+        ▲ Next.js 15 App Router Live
+      </div>
+      <h1 style={{ fontSize: '3rem', fontWeight: 800, margin: '0 0 16px', letterSpacing: '-0.03em' }}>
+        Next.js 15 on <span style={{ color: '#818cf8' }}>LootOps Cloud</span>
+      </h1>
+      <p style={{ color: '#a1a1aa', fontSize: '1.2rem', maxWidth: 560, margin: '0 auto 40px', lineHeight: 1.6 }}>
+        Server components, streaming SSR, and edge tunnel routing are active.
+      </p>
+      <div style={{ padding: 24, borderRadius: 16, background: '#121217', border: '1px solid #27272a', textAlign: 'left', maxWidth: 500, margin: '0 auto' }}>
+        <p style={{ margin: '0 0 8px', color: '#71717a', fontSize: 13 }}>PROJECT DETAILS</p>
+        <p style={{ margin: '4px 0', fontFamily: 'monospace', color: '#a1a1aa' }}>Framework: Next.js 15</p>
+        <p style={{ margin: '4px 0', fontFamily: 'monospace', color: '#a1a1aa' }}>Runtime: Node.js (Production Mode)</p>
+        <p style={{ margin: '4px 0', fontFamily: 'monospace', color: '#34d399' }}>Status: Ready & Accelerated</p>
+      </div>
+    </main>
+  );
+}
+`);
+  } else if (key === "express" || key === "api" || key === "node") {
+    detectedFramework = "node";
+    detectedRuntime = "node";
+    detectedInstallCmd = "npm install";
+    detectedBuildCmd = "";
+    detectedStartCmd = "node server.js";
+
+    fs.writeFileSync(path.join(projectDir, "package.json"), JSON.stringify({
+      name: newId,
+      version: "1.0.0",
+      main: "server.js",
+      scripts: {
+        start: "node server.js"
+      },
+      dependencies: {
+        express: "^4.19.2",
+        cors: "^2.8.5"
+      }
+    }, null, 2));
+
+    fs.writeFileSync(path.join(projectDir, "server.js"), `const express = require('express');
+const cors = require('cors');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(cors());
+app.use(express.json());
+
+app.get('/', (req, res) => {
+  res.send(\`
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>\${process.env.APP_NAME || '${rawName}'} API</title>
+        <style>
+          body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; padding: 40px; text-align: center; }
+          .card { max-width: 500px; margin: 40px auto; background: #1e293b; padding: 32px; border-radius: 16px; border: 1px solid #334155; }
+          .pill { background: #10b98122; color: #34d399; padding: 4px 12px; border-radius: 999px; font-weight: 600; font-size: 13px; }
+          code { background: #020617; padding: 3px 8px; border-radius: 6px; color: #38bdf8; font-family: monospace; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <span class="pill">● Express REST API Online</span>
+          <h1 style="margin: 20px 0 10px;">${rawName}</h1>
+          <p style="color: #94a3b8;">High performance Node.js backend</p>
+          <div style="text-align: left; margin-top: 24px; padding: 16px; background: #0b0f19; border-radius: 10px;">
+            <p style="margin: 4px 0;">GET <code>/health</code> - Service health</p>
+            <p style="margin: 4px 0;">GET <code>/api/info</code> - Server details</p>
+            <p style="margin: 4px 0;">GET <code>/api/time</code> - Current ISO timestamp</p>
+          </div>
+        </div>
+      </body>
+    </html>
+  \`);
+});
+
+app.get('/health', (req, res) => {
+  res.json({ status: 'healthy', uptime: process.uptime(), timestamp: new Date().toISOString() });
+});
+
+app.get('/api/info', (req, res) => {
+  res.json({
+    name: '${rawName}',
+    framework: 'Express',
+    nodeVersion: process.version,
+    port: PORT,
+    deployedAt: new Date().toISOString()
+  });
+});
+
+app.get('/api/time', (req, res) => {
+  res.json({ time: new Date().toISOString() });
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(\`Server listening on 0.0.0.0:\${PORT}\`);
+});
+`);
+  } else if (key === "fastapi" || key === "python") {
+    detectedFramework = "python";
+    detectedRuntime = "python";
+    detectedInstallCmd = "pip install -r requirements.txt";
+    detectedBuildCmd = "";
+    detectedStartCmd = "python main.py";
+
+    fs.writeFileSync(path.join(projectDir, "requirements.txt"), `fastapi>=0.110.0\nuvicorn[standard]>=0.29.0\n`);
+
+    fs.writeFileSync(path.join(projectDir, "main.py"), `import os
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+import uvicorn
+
+app = FastAPI(title="${rawName}", version="1.0.0")
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return """
+    <html>
+      <head>
+        <title>${rawName} - FastAPI</title>
+        <style>
+          body { font-family: system-ui, sans-serif; background: #090d16; color: #f1f5f9; padding: 40px; text-align: center; }
+          .card { max-width: 500px; margin: 40px auto; background: #131b2e; padding: 32px; border-radius: 16px; border: 1px solid #1e293b; }
+          .pill { background: #05966922; color: #10b981; padding: 4px 12px; border-radius: 999px; font-weight: 600; font-size: 13px; }
+          a { color: #38bdf8; text-decoration: none; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <span class="pill">● Python FastAPI Live</span>
+          <h1 style="margin: 20px 0 10px;">${rawName}</h1>
+          <p style="color: #94a3b8;">Interactive OpenAPI Docs available at <a href="/docs">/docs</a></p>
+        </div>
+      </body>
+    </html>
+    """
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "framework": "FastAPI"}
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run("main:app", host="0.0.0.0", port=port, log_level="info")
+`);
+  } else {
+    // Default: static landing page
+    detectedFramework = "static";
+    detectedRuntime = "node";
+    detectedInstallCmd = "";
+    detectedBuildCmd = "";
+    detectedStartCmd = "npx serve -s . -p $PORT";
+
+    fs.writeFileSync(path.join(projectDir, "serve.json"), JSON.stringify({
+      directoryListing: false,
+      cleanUrls: true
+    }, null, 2));
+
+    rawContent = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${rawName} - Modern Web App</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Plus Jakarta Sans', sans-serif; background: #0b0f19; color: #f8fafc; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { background: rgba(30, 41, 59, 0.7); backdrop-filter: blur(16px); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 24px; padding: 48px 36px; max-width: 580px; width: 100%; text-align: center; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5); }
+    .badge { display: inline-flex; align-items: center; gap: 8px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.3); color: #34d399; font-size: 0.85rem; font-weight: 600; padding: 6px 14px; border-radius: 999px; margin-bottom: 24px; }
+    .badge-dot { width: 8px; height: 8px; background: #10b981; border-radius: 50%; box-shadow: 0 0 10px #10b981; }
+    h1 { font-size: 2.5rem; font-weight: 800; margin-bottom: 16px; letter-spacing: -0.02em; background: linear-gradient(135deg, #38bdf8, #818cf8, #c084fc); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    p { color: #94a3b8; line-height: 1.6; margin-bottom: 32px; font-size: 1.05rem; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 32px; }
+    .stat-item { background: rgba(15, 23, 42, 0.6); padding: 16px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.05); }
+    .stat-val { font-size: 1.25rem; font-weight: 700; color: #f8fafc; margin-bottom: 4px; }
+    .stat-lbl { font-size: 0.75rem; color: #64748b; text-transform: uppercase; font-weight: 600; }
+    .btn { display: inline-block; background: linear-gradient(135deg, #4f46e5, #6366f1); color: white; text-decoration: none; font-weight: 600; padding: 14px 28px; border-radius: 12px; transition: transform 0.15s, box-shadow 0.15s; }
+    .btn:hover { transform: translateY(-2px); box-shadow: 0 10px 25px -5px rgba(99, 102, 241, 0.5); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">
+      <span class="badge-dot"></span>
+      <span>Live on LootOps Global Cloud</span>
+    </div>
+    <h1>${rawName}</h1>
+    <p>Your static site is deployed and distributed across high-performance edge tunnels with instant SSL.</p>
+    <div class="stats">
+      <div class="stat-item"><div class="stat-val">100%</div><div class="stat-lbl">Uptime</div></div>
+      <div class="stat-item"><div class="stat-val">&lt;20ms</div><div class="stat-lbl">Latency</div></div>
+      <div class="stat-item"><div class="stat-val">SSL/TLS</div><div class="stat-lbl">Secured</div></div>
+    </div>
+    <a href="#" class="btn" onclick="alert('Welcome to your new site!'); return false;">Get Started</a>
+  </div>
+</body>
+</html>`;
+    fs.writeFileSync(path.join(projectDir, "index.html"), rawContent);
+  }
+
+  const newProject = {
+    id: newId,
+    name: rawName,
+    description: `Created from ${key || "starter"} template`,
+    repository: "raw",
+    branch: "main",
+    runtime: detectedRuntime,
+    framework: detectedFramework,
+    domains: targetDomains,
+    status: "idle",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    lastDeployment: null,
+    env: parsedEnv,
+    port: null,
+    rootDir: "",
+    installCmd: detectedInstallCmd,
+    buildCmd: detectedBuildCmd,
+    startCmd: detectedStartCmd,
+    rawContent,
+    database: "none",
+    folder: null,
+    headers: [],
+    redirects: [],
+    autoDeploy: true
+  };
+
+  existingProjects.push(newProject);
+  writeProjects(existingProjects);
+
+  if (options.autoDeploy !== false) {
+    deployProject(newId).catch(err => console.error("Auto deploy failed for template app:", err));
+  }
+
+  return { success: true, project: newProject };
+}
+
 module.exports = {
   readProjects,
   writeProjects,
@@ -1807,7 +2446,9 @@ module.exports = {
   exportProjectBackup,
   importProjectsBackup,
   restoreFromZipBuffer,
+  createProjectFromTemplate,
   autoFixProjectPorts,
+  appendLog,
   LOGS_DIR,
   DEPLOYMENTS_DIR,
   APPS_DIR

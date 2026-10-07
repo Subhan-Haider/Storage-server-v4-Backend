@@ -24,7 +24,7 @@ try {
     let backendRouteExists = false;
     
     ingressNode.items.forEach(item => {
-      if (item.has('hostname') && item.get('hostname') === 'storage.subhan.tech') {
+      if (item.has('hostname') && item.get('hostname') === 'storage.subhanh.com') {
         backendRouteExists = true;
       }
       if (item.has('service')) {
@@ -37,9 +37,9 @@ try {
     });
 
     if (!backendRouteExists) {
-      console.log("Adding storage.subhan.tech route for backend (port 5000)...");
+      console.log("Adding storage.subhanh.com route for backend (port 5000)...");
       const newRoute = doc.createNode({
-        hostname: 'storage.subhan.tech',
+        hostname: 'storage.subhanh.com',
         service: 'http://127.0.0.1:5000'
       });
       ingressNode.items.splice(ingressNode.items.length - 1, 0, newRoute);
@@ -48,7 +48,7 @@ try {
 
     if (changed) {
       fs.writeFileSync(CONFIG_PATH, String(doc), 'utf8');
-      console.log("✅ Fixed localhost -> 127.0.0.1 and added storage.subhan.tech");
+      console.log("✅ Fixed localhost -> 127.0.0.1 and added storage.subhanh.com");
       try {
         console.log("Restarting tunnel...");
         execSync("pm2 restart tunnel", { stdio: 'inherit' });
@@ -64,3 +64,4 @@ try {
 } catch (error) {
   console.error("Error fixing config:", error.message);
 }
+

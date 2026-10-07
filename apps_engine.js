@@ -292,7 +292,14 @@ function updateAppPages(appId, pages) {
   const appIndex = data.apps.findIndex(a => a.id === appId);
   if (appIndex === -1) return null;
   
-  data.apps[appIndex].pages = pages;
+  // Normalize paths to ensure leading slash
+  const normalizedPages = (Array.isArray(pages) ? pages : []).map(p => {
+    let clean = (p.path || "").trim();
+    if (clean && !clean.startsWith("/")) clean = "/" + clean;
+    return { ...p, path: clean || "/" };
+  });
+
+  data.apps[appIndex].pages = normalizedPages;
   saveData(data);
   return data.apps[appIndex];
 }
@@ -634,6 +641,212 @@ function importBackup(backup, mode = "merge") {
   };
 }
 
+// --- Smart Favicon & App Icon Engine ---
+
+const APP_ICON_KEYWORD_MAP = [
+  { match: ['invoice', 'receipt', 'bill', 'billing'], emoji: '🧾', bg1: '#3b82f6', bg2: '#1d4ed8' },
+  { match: ['quran', 'islamic', 'muslim', 'prayer', 'athan', 'masjid', 'ramadan'], emoji: '📖', bg1: '#10b981', bg2: '#047857' },
+  { match: ['calendar', 'date', 'hijri', 'schedule'], emoji: '📅', bg1: '#6366f1', bg2: '#4338ca' },
+  { match: ['currency', 'forex', 'exchange', 'converter', 'rate'], emoji: '💱', bg1: '#0ea5e9', bg2: '#0284c7' },
+  { match: ['label', 'tag', 'barcode', 'stickers'], emoji: '🏷️', bg1: '#8b5cf6', bg2: '#6d28d9' },
+  { match: ['parspot', 'parking', 'park', 'spot'], emoji: '🅿️', bg1: '#2563eb', bg2: '#1e40af' },
+  { match: ['adshield', 'shield', 'vpn', 'proxy', 'security', 'guard', 'protect'], emoji: '🛡️', bg1: '#10b981', bg2: '#0f766e' },
+  { match: ['inspect', 'audit', 'scan', 'check', 'probe'], emoji: '🔍', bg1: '#f59e0b', bg2: '#d97706' },
+  { match: ['eye', 'habit', 'break', 'health', 'wellness', 'vision'], emoji: '👁️', bg1: '#14b8a6', bg2: '#0f766e' },
+  { match: ['weather', 'climate', 'forecast', 'rain', 'cloud', 'sun'], emoji: '🌤️', bg1: '#38bdf8', bg2: '#0284c7' },
+  { match: ['grocery', 'market', 'cart', 'shop', 'store'], emoji: '🛒', bg1: '#84cc16', bg2: '#4d7c0f' },
+  { match: ['finance', 'budget', 'money', 'wallet', 'cash', 'bank', 'invest'], emoji: '💰', bg1: '#10b981', bg2: '#047857' },
+  { match: ['task', 'flow', 'todo', 'kanban', 'project'], emoji: '✅', bg1: '#6366f1', bg2: '#4f46e5' },
+  { match: ['pulse', 'streak'], emoji: '⚡', bg1: '#f59e0b', bg2: '#b45309' },
+  { match: ['nutri', 'diet', 'food', 'nutrition', 'recipe', 'meal'], emoji: '🥗', bg1: '#22c55e', bg2: '#15803d' },
+  { match: ['flappy', 'bird'], emoji: '🐤', bg1: '#eab308', bg2: '#ca8a04' },
+  { match: ['game', 'pong', 'play', 'arcade', 'gamer'], emoji: '🎮', bg1: '#a855f7', bg2: '#7e22ce' },
+  { match: ['canada', 'citizenship'], emoji: '🍁', bg1: '#ef4444', bg2: '#b91c1c' },
+  { match: ['civic', 'prep', 'us '], emoji: '🇺🇸', bg1: '#3b82f6', bg2: '#1d4ed8' },
+  { match: ['clean', 'cleaner', 'manager', 'storage'], emoji: '🧹', bg1: '#06b6d4', bg2: '#0e7490' },
+  { match: ['language', 'vocab', 'speak', 'learn', 'translate'], emoji: '🗣️', bg1: '#f97316', bg2: '#c2410c' },
+  { match: ['fitness', 'workout', 'gym', 'exercise', 'train'], emoji: '💪', bg1: '#ef4444', bg2: '#dc2626' },
+  { match: ['posture', 'spine', 'back', 'ergonomic'], emoji: '🧘', bg1: '#8b5cf6', bg2: '#6d28d9' },
+  { match: ['emoji', 'smuggle'], emoji: '😎', bg1: '#eab308', bg2: '#a16207' },
+  { match: ['vault', 'lock', 'safe', 'secret'], emoji: '🔒', bg1: '#64748b', bg2: '#334155' },
+  { match: ['balloon', 'pop'], emoji: '🎈', bg1: '#ec4899', bg2: '#be185d' },
+  { match: ['clipboard', 'clip', 'copy', 'paste'], emoji: '📋', bg1: '#3b82f6', bg2: '#1d4ed8' },
+  { match: ['calc', 'calculator', 'math'], emoji: '🧮', bg1: '#0284c7', bg2: '#0369a1' },
+  { match: ['note', 'notepad', 'memo', 'pad', 'write'], emoji: '📝', bg1: '#eab308', bg2: '#b45309' },
+  { match: ['chat', 'message', 'talk', 'social', 'inbox'], emoji: '💬', bg1: '#ec4899', bg2: '#be185d' },
+  { match: ['music', 'audio', 'sound', 'song', 'pod'], emoji: '🎵', bg1: '#f43f5e', bg2: '#be123c' },
+  { match: ['video', 'media', 'movie', 'film', 'stream'], emoji: '🎬', bg1: '#ef4444', bg2: '#b91c1c' },
+  { match: ['photo', 'pic', 'camera', 'screenshot', 'image'], emoji: '📸', bg1: '#06b6d4', bg2: '#0e7490' },
+  { match: ['code', 'dev', 'terminal', 'git', 'coder'], emoji: '💻', bg1: '#334155', bg2: '#0f172a' },
+  { match: ['book', 'read', 'reader', 'library', 'novel'], emoji: '📚', bg1: '#f97316', bg2: '#c2410c' }
+];
+
+const APP_ICON_GRADIENTS = [
+  { bg1: '#3b82f6', bg2: '#1d4ed8' },
+  { bg1: '#6366f1', bg2: '#4338ca' },
+  { bg1: '#8b5cf6', bg2: '#6d28d9' },
+  { bg1: '#10b981', bg2: '#047857' },
+  { bg1: '#f59e0b', bg2: '#d97706' },
+  { bg1: '#ef4444', bg2: '#b91c1c' },
+  { bg1: '#06b6d4', bg2: '#0e7490' },
+  { bg1: '#ec4899', bg2: '#be185d' }
+];
+
+function getAppIconData(appOrName) {
+  let name = '';
+  let customEmoji = '';
+  if (typeof appOrName === 'string') {
+    name = appOrName;
+  } else if (appOrName && typeof appOrName === 'object') {
+    name = appOrName.name || appOrName.subdomain || '';
+    if (appOrName.icon && appOrName.icon.length <= 4) {
+      customEmoji = appOrName.icon;
+    }
+  }
+
+  const cleanName = (name || '').trim();
+  const lower = cleanName.toLowerCase();
+
+  // If user specifically picked an emoji or short icon
+  if (customEmoji) {
+    let hash = 0;
+    for (let i = 0; i < cleanName.length; i++) hash = cleanName.charCodeAt(i) + ((hash << 5) - hash);
+    const g = APP_ICON_GRADIENTS[Math.abs(hash) % APP_ICON_GRADIENTS.length];
+    return { emoji: customEmoji, bg1: g.bg1, bg2: g.bg2, isText: false };
+  }
+
+  for (const item of APP_ICON_KEYWORD_MAP) {
+    if (item.match.some(m => lower.includes(m))) {
+      return { emoji: item.emoji, bg1: item.bg1, bg2: item.bg2, isText: false };
+    }
+  }
+
+  // Fallback: derive monogram initials
+  const words = cleanName.split(/\s+/).filter(Boolean);
+  let initials = '';
+  if (words.length >= 2) {
+    initials = (words[0][0] + words[1][0]).toUpperCase();
+  } else if (words.length === 1 && words[0].length >= 2) {
+    initials = words[0].slice(0, 2).toUpperCase();
+  } else if (words.length === 1) {
+    initials = words[0][0].toUpperCase();
+  } else {
+    initials = '🚀';
+  }
+
+  let hash = 0;
+  for (let i = 0; i < cleanName.length; i++) hash = cleanName.charCodeAt(i) + ((hash << 5) - hash);
+  const g = APP_ICON_GRADIENTS[Math.abs(hash) % APP_ICON_GRADIENTS.length];
+
+  const isText = initials !== '🚀' && initials.length <= 2;
+  return { emoji: initials, bg1: g.bg1, bg2: g.bg2, isText };
+}
+
+const SERVER_LOGO_BASE64 = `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Ai+4KIHdz46uoA515YufN15Yu87e4HDjxqnMBO67f/vX3n/75/gKlFdFhQnbiSuw82XpKWm5P3v6q76uC37d805V6i9ZqQk3Z7y8w3eFv4u8yPnhH38ePH4qK+7yV+Kk66+jK5h39c3tQyfhpD/U+1Yj8ePry/1j4vbtX6+vB1lZ166lr91BdaWfT6a6pLq83944X178Z1cT/qL67vLy8433/5n5e17uN/d/u1v7bVZWVs7b/13f019GvR033x55m6X3d/e25L/7bW3tzfPnz35f/9vdX37pv8k/b56X/35z8+NfdzbfbvxjX97X85f/Yl77q7Gv80p5Wbn+dO580K/P2v+Tf/5j/f228+e/P3+3tbX13PnzjXca7jbeuXPn78f+2vvn4z9/fb7hbse9u3fvnr8Le/4Zt5N/7Xj2bM+/b936s+Pexq4vbt/+c+/ezvvN/wV3Ld88b2/76qvvzn7+zZ+7/73t7t3bt3//8587duzY8ee9e/ce/PP27du3/7n/6u0f//vff/75z507/+vevvfXj3v3nt8Vd/f+/c7fv/vj7/e/+89f/1598P39e3v+fPjw3v799+9d+P77H+/f/+7+vf8DYWz594b2H8IAAAAASUVORK5CYII=`;
+
+let cachedServerLogoBuffer = null;
+
+function getServerLogoBuffer() {
+  if (!cachedServerLogoBuffer) {
+    const candidates = [
+      path.join(__dirname, 'logo.png'),
+      path.join(__dirname, 'public', 'logo.png'),
+      path.join(__dirname, '../public/logo.png'),
+      '/home/subhan/Cloud-frontend/public/logo.png',
+      '/home/subhan/Cloud-backend/logo.png',
+      '/var/www/storage/public/logo.png'
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) {
+        try {
+          const buf = fs.readFileSync(c);
+          if (buf && buf.length > 0) {
+            cachedServerLogoBuffer = buf;
+            break;
+          }
+        } catch (e) {}
+      }
+    }
+    if (!cachedServerLogoBuffer || cachedServerLogoBuffer.length === 0) {
+      cachedServerLogoBuffer = Buffer.from(SERVER_LOGO_BASE64, 'base64');
+    }
+  }
+  return cachedServerLogoBuffer;
+}
+
+function getServerLogoSvg() {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <image href="data:image/png;base64,${SERVER_LOGO_BASE64}" width="128" height="128" preserveAspectRatio="xMidYMid meet" />
+</svg>`;
+}
+
+function generateAppFaviconSvg(appOrName) {
+  // Use the official server logo as the standard branded favicon
+  return getServerLogoSvg();
+}
+
+function serveAppFavicon(app, req, res) {
+  const reqPath = ((req && (req.path || req.url)) || '').toLowerCase();
+  const isSvgReq = reqPath.endsWith('.svg');
+  const isPngOrIcoReq = reqPath.endsWith('.png') || reqPath.endsWith('.ico') || reqPath.includes('favicon.ico') || reqPath.includes('logo.png');
+
+  // 1. Check if app has custom uploaded icon/favicon/logo URL
+  const customIcon = app ? (app.favicon || app.icon || app.logo) : null;
+  if (customIcon && typeof customIcon === 'string') {
+    if (customIcon.startsWith('http://') || customIcon.startsWith('https://')) {
+      return res.redirect(302, customIcon);
+    }
+    if (customIcon.startsWith('data:image/')) {
+      const parts = customIcon.split(',');
+      const mime = parts[0].split(':')[1].split(';')[0];
+      const buf = Buffer.from(parts[1], 'base64');
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(buf);
+    }
+    if (customIcon.startsWith('<svg')) {
+      res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(customIcon);
+    }
+  }
+
+  // 2. Check if pages contain a favicon/icon asset
+  const pages = (app && app.pages) || [];
+  const iconPage = pages.find(p => {
+    const np = (p.path || '').toLowerCase();
+    return np === '/favicon.ico' || np === '/favicon.svg' || np === '/favicon.png' || np === '/icon.png';
+  });
+
+  if (iconPage && iconPage.content) {
+    if (iconPage.content.startsWith('data:image/')) {
+      const parts = iconPage.content.split(',');
+      const mime = parts[0].split(':')[1].split(';')[0];
+      const buf = Buffer.from(parts[1], 'base64');
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(buf);
+    }
+    if (iconPage.content.startsWith('<svg')) {
+      res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(iconPage.content);
+    }
+  }
+
+  // 3. Fallback to official Server Logo (Same as server logo)
+  if (isSvgReq) {
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(getServerLogoSvg());
+  }
+
+  const logoBuf = getServerLogoBuffer();
+  res.setHeader('Content-Type', reqPath.endsWith('.ico') ? 'image/x-icon' : 'image/png');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  return res.send(logoBuf);
+}
+
 module.exports = {
   getApps,
   getFolders,
@@ -665,5 +878,10 @@ module.exports = {
   dispatchAppNotification,
   sendDiscordPayload,
   exportBackup,
-  importBackup
+  importBackup,
+  getAppIconData,
+  generateAppFaviconSvg,
+  serveAppFavicon,
+  getServerLogoBuffer,
+  getServerLogoSvg
 };

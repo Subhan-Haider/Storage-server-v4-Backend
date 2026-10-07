@@ -193,22 +193,22 @@ function generateWakeHtml(project) {
             document.getElementById('status-msg').textContent = '✅ App is awake! Redirecting...';
             setTimeout(() => {
               window.location.reload();
-            }, 500);
+            }, 100);
             return;
           }
         }
       } catch(e) {}
 
-      // Fallback reload after 3.5 seconds
-      if (attempts >= 4) {
+      // Fallback reload after ~4 seconds
+      if (attempts >= 8) {
         window.location.reload();
         return;
       }
 
-      setTimeout(checkWakeStatus, 1000);
+      setTimeout(checkWakeStatus, 500);
     }
 
-    setTimeout(checkWakeStatus, 1200);
+    setTimeout(checkWakeStatus, 500);
   </script>
 </body>
 </html>`;
@@ -356,16 +356,16 @@ async function wakeProject(projectId) {
       const startTime = Date.now();
       let healthy = false;
       while (Date.now() - startTime < 15000) {
-        await new Promise(r => setTimeout(r, 600));
         healthy = await new Promise(resolve => {
           const req = http.get(`http://127.0.0.1:${port}`, (res) => {
             res.on('data', () => {});
             resolve(true);
           });
           req.on('error', () => resolve(false));
-          req.setTimeout(1000, () => { req.destroy(); resolve(false); });
+          req.setTimeout(500, () => { req.destroy(); resolve(false); });
         });
         if (healthy) break;
+        await new Promise(r => setTimeout(r, 200));
       }
     }
 
@@ -411,6 +411,12 @@ function touchTraffic(projectId) {
  */
 async function checkIdleCycle() {
   try {
+    // 1. Check if Auto-Sleep is disabled fleet-wide in Global Settings
+    const globalSettings = deploymentEngine.readGlobalSettings();
+    if (globalSettings.autoSleep === false) {
+      return; // Fleet-wide Auto-Sleep is completely disabled!
+    }
+
     const projects = deploymentEngine.readProjects();
     const now = Date.now();
 
@@ -422,8 +428,8 @@ async function checkIdleCycle() {
       // Default: true (RAM saver enabled by default for personal server)
       if (project.autoSleep === false) continue;
 
-      // Inactivity timeout in minutes (default: 30 minutes)
-      const timeoutMinutes = Number(project.autoSleepMinutes) || 30;
+      // Inactivity timeout in minutes (default: project setting or global default or 30 minutes)
+      const timeoutMinutes = Number(project.autoSleepMinutes) || Number(globalSettings.defaultAutoSleepMinutes) || 30;
       const timeoutMs = timeoutMinutes * 60 * 1000;
 
       // Check in-memory traffic map
@@ -457,6 +463,44 @@ async function checkIdleCycle() {
 }
 
 /**
+ * Wake all currently sleeping projects
+ */
+async function wakeAllSleepingProjects() {
+  const projects = deploymentEngine.readProjects();
+  const sleeping = projects.filter(p => p.status === "sleeping");
+  console.log(`[SleepWakeManager] ⚡ Waking up all sleeping projects (${sleeping.length})...`);
+  const results = [];
+  for (const p of sleeping) {
+    try {
+      await wakeProject(p.id);
+      results.push({ id: p.id, name: p.name, success: true });
+    } catch (e) {
+      results.push({ id: p.id, name: p.name, success: false, error: e.message });
+    }
+  }
+  return { wokenCount: results.filter(r => r.success).length, total: sleeping.length, results };
+}
+
+/**
+ * Put all currently running projects to sleep
+ */
+async function sleepAllRunningProjects() {
+  const projects = deploymentEngine.readProjects();
+  const running = projects.filter(p => p.status === "running");
+  console.log(`[SleepWakeManager] 💤 Putting all running projects to sleep (${running.length})...`);
+  const results = [];
+  for (const p of running) {
+    try {
+      await sleepProject(p.id, "Fleet-wide manual sleep");
+      results.push({ id: p.id, name: p.name, success: true });
+    } catch (e) {
+      results.push({ id: p.id, name: p.name, success: false, error: e.message });
+    }
+  }
+  return { sleptCount: results.filter(r => r.success).length, total: running.length, results };
+}
+
+/**
  * Initialize on server start: attaches wake listeners to all sleeping projects
  */
 function initSleepWakeManager() {
@@ -471,9 +515,19 @@ function initSleepWakeManager() {
     console.warn("[SleepWakeManager] Init error:", e.message);
   }
 
-  // Run idle check every 60 seconds
-  setInterval(checkIdleCycle, 60000);
-  console.log("[SleepWakeManager] 💤 Auto-Sleep / Wake-on-Request manager initialized (RAM Saver active).");
+  // Delay the first idle cycle check by 3 minutes (180s) after startup.
+  const STARTUP_GRACE_MS = 3 * 60 * 1000; // 3 minutes
+  setTimeout(() => {
+    checkIdleCycle(); // first check after grace period
+    setInterval(checkIdleCycle, 60000); // then every 60s
+  }, STARTUP_GRACE_MS);
+
+  const globalSettings = deploymentEngine.readGlobalSettings();
+  if (globalSettings.autoSleep === false) {
+    console.log("[SleepWakeManager] 💤 Fleet-wide Auto-Sleep is DISABLED (apps run 24/7).");
+  } else {
+    console.log("[SleepWakeManager] 💤 Auto-Sleep / Wake-on-Request manager initialized (RAM Saver active). First idle check in 3 minutes.");
+  }
 }
 
 module.exports = {
@@ -484,5 +538,7 @@ module.exports = {
   initSleepWakeManager,
   startWakeListener,
   stopWakeListener,
-  generateWakeHtml
+  generateWakeHtml,
+  wakeAllSleepingProjects,
+  sleepAllRunningProjects
 };
